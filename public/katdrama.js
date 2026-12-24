@@ -18,7 +18,7 @@ var KD_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML
 
 var BUDGET_MS = 12000;
 var TMDB_TTL = 24 * 3600 * 1000, SEARCH_TTL = 6 * 3600 * 1000, PAGE_TTL = 6 * 3600 * 1000, LINK_TTL = 2 * 3600 * 1000;
-var ST_PREFIX = "__fc_kd2_";
+var ST_PREFIX = "__fc_kd3_";
 var _tmdbCache = {}, _epCache = {}, _pageCache = {}, _linkCache = {};
 var _settings = {};
 
@@ -255,22 +255,10 @@ async function resolveGdflixAll(gdUrl) {
         var mc = cfHtml.match(/https?:\/\/cloud-dl\.[a-z0-9-]+\.workers\.dev\/[A-Za-z0-9%]+(?:::[A-Za-z0-9%]+)+\/[^"'\s<>]+/i);
         if (!mc) return null;
         var cUrl = htmlUnesc(mc[0]);
-        function probeCloud() {
-          return withTimeout(fetch(cUrl, { headers: { "User-Agent": KD_UA, "Range": "bytes=0-0", "Referer": gdUrl } }), 5000).then(function (rc) {
-            return (rc.status === 200 || rc.status === 206) ? rc.status : 0;
-          }).catch(function () { return 0; });
-        }
-        // burst-sensitive: one retry after a short backoff
-        return probeCloud().then(function (st1) {
-          if (st1) return true;
-          return new Promise(function (res2) { setTimeout(function () { res2(true); }, 600); }).then(probeCloud).then(function (st2) { return !!st2; });
-        }).then(function (ok) {
-          if (!ok) return null;
-          var raw = (cUrl.split("?")[0].split("/").pop() || "").replace(/\.zip$/i, "");
-          var fn = raw;
-          try { fn = decodeURIComponent(raw); } catch (eD) {}
-          return { url: cUrl, kind: "gdflix-cloud", name: fn };
-        }).catch(function () { return null; });
+        var raw = (cUrl.split("?")[0].split("/").pop() || "").replace(/\.zip$/i, "");
+        var fn = raw;
+        try { fn = decodeURIComponent(raw); } catch (eD) {}
+        return Promise.resolve({ url: cUrl, kind: "gdflix-cloud", name: fn });
       }).catch(function () { return null; });
     })(mcf[1]));
     var pr = await Promise.all(probes);
