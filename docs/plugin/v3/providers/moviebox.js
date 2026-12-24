@@ -1,13 +1,12 @@
 /* Falcon — MovieBox source (on-device resolution for Nuvio)
  * Pipeline: TMDB title → .org web-front search → per-subject streams:
  *   1) WEB play  (site player's own signed multi-resolution MP4s, header-free)
- *   2) H5 play   (app gateway 1080p tran-audio MP4 — same file the app streams)
- * ALL audio languages are included (main subject + every dub subject),
- * unless MODE = "original" (MovieBox Original variant).
+ *   2) H5 play   (app gateway tran-audio MP4 — same file the app streams)
+ * Every audio language is included (main subject + every dub subject).
+ * Card format = the legacy pack format (name = ◫ 1080 ◫, two-line badge,
+ * description = language). Sub-720p qualities are dropped (easy + fast).
  * Pure JS — QuickJS-safe (fetch + JSON only). English throughout. */
 module.exports = { getStreams: getStreamsInner, warmup: warmup, onSettings: onSettings };
-
-var MODE = "all"; // "all" = every audio language | "original" = original audio only
 
 var TMDB_API_KEYS = ["1af06616dcbb28ff03088d87d63211f5", "439c478a771f35c05022f9feabcca01c"];
 var TMDB_BASE = "https://api.themoviedb.org/3";
@@ -19,6 +18,7 @@ var H5_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gec
 var WEB_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 var APP_UA = "com.community.oneroom/50020042 (Linux; U; Android 13; en_US; Redmi; Build/TQ2A.230405.003; Cronet/135.0.7012.3)";
 
+var MIN_RES = 720;                 // drop everything below 720p (fast + clean)
 var _h5Token = null, _h5TokenTs = 0;
 var _searchCache = {}, _streamCache = {}, _cardCache = {}, _tmdbCache = {};
 var SEARCH_TTL = 6 * 3600 * 1000, STREAM_TTL = 60 * 60 * 1000, CARD_TTL = 60 * 60 * 1000, TMDB_TTL = 30 * 60 * 1000, TOKEN_TTL = 25 * 60 * 1000;
@@ -48,17 +48,29 @@ function cleanTitle(t) {
   return s.replace(/\s+/g, " ").trim();
 }
 function pad2(n) { return (n < 10 ? "0" : "") + n; }
-function fmtSize(n) {
-  var b = Number(n) || 0;
-  if (!b) return "";
-  if (b >= 1073741824) return (b / 1073741824).toFixed(1) + "GB";
-  if (b >= 1048576) return Math.round(b / 1048576) + "MB";
-  return Math.round(b / 1024) + "KB";
-}
 function prettyLang(raw) {
   var s = String(raw || "").replace(/\s*dub\b/i, "").replace(/\s*audio\b/i, "").trim();
   if (!s) return "";
   return s.charAt(0).toUpperCase() + s.slice(1);
+}
+var LANG_WORDS = "hindi|english|bangla|bengali|tamil|telugu|punjabi|malayalam|marathi|kannada|chinese|mandarin|korean|japanese|spanish|french|german|turkish|arabic|portuguese|indonesian|thai|vietnamese";
+var LANG_SUFFIX = new RegExp("\\s+(" + LANG_WORDS + ")\\s*(dub(bed|ed)?)?\\s*$", "i");
+// language label of a search row: corner badge → bracket → trailing word → lanName
+function rowLang(it) {
+  var c = prettyLang(it.corner || it.lanName || it.langName || "");
+  if (c) return c;
+  var t = String(it.title || "");
+  var br = t.match(/\[([^\]]+)\]|\(([^)]+)\)/);
+  if (br) {
+    var inner = br[1] || br[2] || "";
+    if (new RegExp("^(" + LANG_WORDS + ")\\s*(dub(bed|ed)?)?$", "i").test(inner.trim())) return prettyLang(inner);
+  }
+  var sf = t.match(LANG_SUFFIX);
+  if (sf) return prettyLang(sf[1]);
+  return "";
+}
+function stripLangMark(t) {
+  return String(t || "").replace(new RegExp("\\s*\\[([^\\]]+)\\]\\s*", "g"), " ").replace(LANG_SUFFIX, " ").replace(/\s+/g, " ").trim();
 }
 
 // ── TMDB title resolve ──
@@ -148,7 +160,10 @@ function matchSubjects(items, title, year, season) {
     var raw = String(it.title || "").trim();
     if (!raw || /review|trailer|teaser|recap|explained|full movie|cam\b/i.test(raw)) continue;
     if (!it.subjectId || !it.detailPath) continue;
-    var st = cleanTitle(raw).toLowerCase();
+    // language rows are separate subjects ("Money Heist [English] S1-S5",
+    // "Dune Hindi Dub") — strip the language marker before comparing so
+    // every audio variant of the same title is matched
+    var st = cleanTitle(stripLangMark(raw)).toLowerCase();
     var stArt = st.replace(art, "");
     var ok = st === want || st === wantSe || st === wantArt || stArt === wantArt ||
              (season && (st === want + " s" + pad2(season) || st === want + " season " + season));
@@ -156,7 +171,7 @@ function matchSubjects(items, title, year, season) {
   }
   if (!exact.length) {
     for (var k = 0; k < items.length; k++) {
-      if (cleanTitle(String(items[k].title || "")).toLowerCase() === want && items[k].subjectId) exact.push(items[k]);
+      if (cleanTitle(stripLangMark(String(items[k].title || ""))).toLowerCase() === want && items[k].subjectId) exact.push(items[k]);
     }
   }
   var pool = exact;
@@ -170,7 +185,7 @@ function matchSubjects(items, title, year, season) {
     else if (pool.length === 1) { /* single exact match with odd upload year: trust it */ }
     else pool = pool.slice(0, 2);
   }
-  return pool.slice(0, 2);
+  return pool.slice(0, 3);
 }
 
 // ── H5 app gateway: token + dubs + tran-audio play ──
@@ -201,18 +216,6 @@ function h5Headers(referer) {
     "Referer": referer || (SPA_WEB + "/"),
     "Origin": SPA_WEB
   };
-}
-
-async function h5Dubs(sid) {
-  try {
-    await h5Token();
-    var r = await withTimeout(fetch(H5_API + "/wefeed-h5api-bff/subject/get?subjectId=" + encodeURIComponent(sid) + "&update=0&status=0", {
-      headers: h5Headers()
-    }), 6000);
-    var j = null;
-    try { j = await r.json(); } catch (eP) {}
-    return ((j && j.data && j.data.dubs) || []).filter(function (x) { return x && x.subjectId; }).slice(0, 4);
-  } catch (eDb) { return []; }
 }
 
 // web play — the site player's own signed multi-resolution MP4s (header-free URLs)
@@ -249,7 +252,7 @@ async function webPlay(sid, dp, se, ep) {
   } catch (eW) { log("web-play err " + sid + ": " + eW.message); return []; }
 }
 
-// h5 play — the app gateway's own streaming MP4s (1080p tran-audio family)
+// h5 play — the app gateway's own streaming MP4s (tran-audio family)
 async function h5Play(sid, dp, se, ep) {
   var ck = "hp|" + sid + "|" + se + "|" + ep;
   var hit = cacheGet(_streamCache, ck, STREAM_TTL);
@@ -298,7 +301,7 @@ async function getStreamsInner(tmdbId, mediaType, seasonNum, episodeNum) {
   var wantS = parseInt(seasonNum, 10) || 1, wantE = parseInt(episodeNum, 10) || 1;
   var isSeries = mediaType === "tv";
   var seKey = isSeries ? wantS + "x" + wantE : "m";
-  var ck = mediaType + "|" + tmdbId + "|" + seKey + "|" + MODE;
+  var ck = mediaType + "|" + tmdbId + "|" + seKey;
   try {
     var cached = cacheGet(_cardCache, ck, CARD_TTL);
     if (cached) { log("cache hit " + ck); return cached; }
@@ -315,22 +318,11 @@ async function getStreamsInner(tmdbId, mediaType, seasonNum, episodeNum) {
     if (!mains.length) { log('no match for "' + info.title + '"'); return []; }
     log("subjects " + mains.length + " t=" + (Date.now() - t0) + "ms");
 
-    // build the subject list: mains + ALL dub subjects (MODE=all only)
+    // subject list = every matched search row; language variants arrive as
+    // separate rows ("Money Heist [English] S1-S5") — rowLang() labels them
     var targets = [];
-    for (var m = 0; m < mains.length; m++) targets.push({ sid: String(mains[m].subjectId), dp: String(mains[m].detailPath || ""), lang: prettyLang(mains[m].lanName || mains[m].langName || (mains[m].corner || "").replace(/\[|\]/g, "")) || "", main: true });
-    if (MODE === "all") {
-      var dubLists = await Promise.all(targets.slice(0, 2).map(function (t) { return withTimeout(h5Dubs(t.sid), Math.min(6000, left())).catch(function () { return []; }); }));
-      for (var d1 = 0; d1 < dubLists.length; d1++) {
-        for (var d2 = 0; d2 < dubLists[d1].length; d2++) {
-          var db = dubLists[d1][d2];
-          var dsid = String(db.subjectId);
-          var seen = false;
-          for (var v = 0; v < targets.length; v++) if (targets[v].sid === dsid) seen = true;
-          if (!seen && targets.length < 5) targets.push({ sid: dsid, dp: String(db.detailPath || targets[d1].dp || ""), lang: prettyLang(db.lanName || db.langName || ""), main: false });
-        }
-      }
-    }
-    log("targets " + targets.length + " (incl dubs) t=" + (Date.now() - t0) + "ms");
+    for (var m = 0; m < mains.length; m++) targets.push({ sid: String(mains[m].subjectId), dp: String(mains[m].detailPath || ""), lang: rowLang(mains[m]), main: true });
+    log("targets " + targets.length + " (langs: " + targets.map(function (t) { return t.lang || "orig"; }).join(",") + ") t=" + (Date.now() - t0) + "ms");
 
     // parallel: web-play for every subject + h5-play for mains
     var jobs = targets.map(function (t) {
@@ -340,41 +332,51 @@ async function getStreamsInner(tmdbId, mediaType, seasonNum, episodeNum) {
       });
     });
     var got = await Promise.race([Promise.all(jobs), new Promise(function (r) { setTimeout(function () { r([]); }, Math.max(1200, left())); })]);
-    if (!got.length) { // race timeout — take whatever resolved (all-or-nothing is fine: jobs never reject)
+    if (!got.length) { // race timeout — take whatever resolved (jobs never reject)
       got = [];
       log("stream race timeout at t=" + (Date.now() - t0) + "ms");
     }
 
-    // assemble cards — one per unique file, highest resolution first
+    // assemble cards — legacy pack format, one per unique file, highest resolution first
     var seenUrl = {}, cards = [];
     var rows = [];
     for (var g = 0; g < got.length; g++) {
       var tg = got[g].t, sts2 = got[g].streams;
       if (!sts2.length) continue;
-      var best = {};   // per subject: keep top 3 resolutions
+      var best = {};   // per subject: dedupe by file, keep best resolution per file
       for (var q = 0; q < sts2.length; q++) {
         var s3 = sts2[q];
+        if (s3.res && s3.res < MIN_RES) continue;   // sub-720p dropped
         var base = s3.url.split("?")[0];
         if (!best[base] || best[base].res < s3.res) best[base] = s3;
       }
-      var list = Object.keys(best).map(function (k) { return best[k]; }).sort(function (a, b) { return b.res - a.res; }).slice(0, 3);
+      var list = Object.keys(best).map(function (k) { return best[k]; }).sort(function (a, b) { return b.res - a.res; }).slice(0, 2);
       for (var w = 0; w < list.length; w++) rows.push({ t: tg, s: list[w] });
     }
     rows.sort(function (a, b) { return b.s.res - a.s.res; });
-    for (var rI = 0; rI < rows.length && cards.length < 12; rI++) {
+    for (var rI = 0; rI < rows.length && cards.length < 10; rI++) {
       var row = rows[rI];
       var base2 = row.s.url.split("?")[0];
       if (seenUrl[base2]) continue;
       seenUrl[base2] = true;
-      var qz = row.s.res ? (row.s.res >= 2000 ? "4K" : row.s.res + "p") : "HD";
-      var badge = "\u25eb " + (row.s.res >= 1000 ? "1080" : (row.s.res || "HD")) + " \u25eb";
-      var line2 = isSeries ? "\u2b21 S" + pad2(wantS) + "E" + pad2(wantE) : "\u2b21 Movie";
-      var tag = row.t.lang && row.t.lang !== "Original" ? " [" + row.t.lang + "]" : "";
+      // card: name = the file's real resolution (4K/1080/720) — the
+      // m3u8 providers keep their always-1080 badge, MovieBox shows truth
+      var lang = row.t.lang || "Original";
+      var resLbl = row.s.res >= 2000 ? "4K" : String(row.s.res || "HD");
+      var lines = [];
+      if (isSeries) {
+        lines.push("\u29c9 " + String(info.title || "").slice(0, 56));
+        lines.push("\u2b21 S" + pad2(wantS || 1) + "E" + pad2(wantE || 1));
+      } else {
+        lines.push("\u29c9 " + String(info.title || "").slice(0, 56) + (info.year ? " (" + info.year + ")" : ""));
+        lines.push("\u2b21 Movie");
+      }
+      var titleStr = lines.join("\n");
       cards.push({
-        name: badge,
-        title: "\u29c9 " + cleanTitle(info.title).slice(0, 56) + tag + "\n" + line2,
-        description: [qz, row.s.size ? fmtSize(row.s.size) : "", row.s.codec ? row.s.codec.toUpperCase() : "", row.t.lang ? row.t.lang + " audio" : ""].filter(Boolean).join(" \u00b7 "),
-        quality: qz,
+        name: "\u25eb " + resLbl + " \u25eb",
+        title: titleStr,
+        description: lang,
+        quality: titleStr,
         url: row.s.url,
         headers: streamHeaders(row.s.src),
         provider: "moviebox",
