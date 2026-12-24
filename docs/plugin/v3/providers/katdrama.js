@@ -252,6 +252,26 @@ async function resolveGdflix(gdUrl) {
           if (r.status === 200 || r.status === 206) out = { url: mgtUrl, kind: "gdflix-mgt", name: name };
         } catch (eM) {}
       }
+      if (!out) {
+        // FAST CLOUD page → "Cloud Resume Download" anchor: instant, resume-capable, no login
+        var mcf = html.match(/(?:href=")(\/?cflare\/\d+\/[A-Za-z0-9]+)"/i) || html.match(/href="(https?:\/\/[a-z0-9.-]*gdflix\.[a-z]+\/cflare\/\d+\/[A-Za-z0-9]+)"/i);
+        if (mcf) {
+          var cfUrl = mcf[1].charAt(0) === "/" ? gdUrl.replace(/(https?:\/\/[^\/]+).*/, "$1") + mcf[1] : mcf[1];
+          try {
+            var cfHtml = await kdFetch(cfUrl, 8000);
+            var mc = cfHtml.match(/https?:\/\/cloud-dl\.[a-z0-9-]+\.workers\.dev\/[A-Za-z0-9%]+(?:::[A-Za-z0-9%]+)+\/[^"\'\s<>]+/i);
+            if (mc) {
+              var cUrl = htmlUnesc(mc[0]);
+              var rc = await withTimeout(fetch(cUrl, { headers: { "User-Agent": KD_UA, "Range": "bytes=0-0" } }), 5000);
+              if (rc.status === 200 || rc.status === 206) {
+                var fn = decodeURIComponent((cUrl.split("?")[0].split("/").pop() || "").replace(/\.zip$/i, ""));
+                if (!name) name = fn;
+                out = { url: cUrl, kind: "gdflix-cloud", name: fn };
+              }
+            }
+          } catch (eC) {}
+        }
+      }
     }
   } catch (eG) {}
   cachePut(_linkCache, ck, out); stSet(ck, out, LINK_TTL);

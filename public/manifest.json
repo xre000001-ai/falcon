@@ -92,7 +92,7 @@
       "id": "katdrama",
       "name": "KatDrama",
       "description": "Asian dramas & movies · multi-dub · direct files",
-      "version": "1.0.2",
+      "version": "1.0.3",
       "filename": "providers/katdrama.js",
       "supportedTypes": [
         "movie",
