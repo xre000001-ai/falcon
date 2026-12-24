@@ -73,6 +73,174 @@ function stripLangMark(t) {
   return String(t || "").replace(new RegExp("\\s*\\[([^\\]]+)\\]\\s*", "g"), " ").replace(LANG_SUFFIX, " ").replace(/\s+/g, " ").trim();
 }
 
+// ── pure-JS MD5 + HMAC-MD5 (QuickJS sandbox has no crypto APIs) ──
+function utf8Bytes(s) {
+  var out = [], i, c;
+  for (i = 0; i < s.length; i++) {
+    c = s.charCodeAt(i);
+    if (c < 128) out.push(c);
+    else if (c < 2048) { out.push(192 | (c >> 6), 128 | (c & 63)); }
+    else if (c >= 55296 && c < 57344 && i + 1 < s.length) {
+      var c2 = s.charCodeAt(++i);
+      c = 65536 + ((c & 1023) << 10) + (c2 & 1023);
+      out.push(240 | (c >> 18), 128 | ((c >> 12) & 63), 128 | ((c >> 6) & 63), 128 | (c & 63));
+    } else out.push(224 | (c >> 12), 128 | ((c >> 6) & 63), 128 | (c & 63));
+  }
+  return out;
+}
+function binlFromBytes(bytes) {
+  var out = [], i;
+  for (i = 0; i < bytes.length * 8; i += 8) out[i >> 5] |= (bytes[i >> 3] & 0xff) << (i % 32);
+  return out;
+}
+function binl2hex(x) {
+  var o = "", i, k, u;
+  for (i = 0; i < x.length * 4; i++) {
+    u = (x[i >> 2] >>> ((i % 4) * 8)) & 0xff;
+    o += (u < 16 ? "0" : "") + u.toString(16);
+  }
+  return o;
+}
+/* MD5 core — blueimp/JavaScript-MD5 (MIT), binlMD5 verbatim */
+function binlMD5(x, len) {
+  x[len >> 5] |= 0x80 << len % 32;
+  x[(((len + 64) >>> 9) << 4) + 14] = len;
+  var i, olda, oldb, oldc, oldd;
+  var a = 1732584193, b = -271733879, c = -1732584194, d = 271733878;
+  function safeAdd(x2, y) { var lsw = (x2 & 0xffff) + (y & 0xffff); var msw = (x2 >> 16) + (y >> 16) + (lsw >> 16); return (msw << 16) | (lsw & 0xffff); }
+  function rot(num, cnt) { return (num << cnt) | (num >>> (32 - cnt)); }
+  function cmn(q, a2, b2, x2, s, t) { return safeAdd(rot(safeAdd(safeAdd(a2, q), safeAdd(x2, t)), s), b2); }
+  function ff(a2, b2, c, d2, x2, s, t) { return cmn((b2 & c) | (~b2 & d2), a2, b2, x2, s, t); }
+  function gg(a2, b2, c, d2, x2, s, t) { return cmn((b2 & d2) | (c & ~d2), a2, b2, x2, s, t); }
+  function hh(a2, b2, c, d2, x2, s, t) { return cmn(b2 ^ c ^ d2, a2, b2, x2, s, t); }
+  function ii(a2, b2, c, d2, x2, s, t) { return cmn(c ^ (b2 | ~d2), a2, b2, x2, s, t); }
+  for (i = 0; i < x.length; i += 16) {
+    olda = a; oldb = b; oldc = c; oldd = d;
+    a = ff(a, b, c, d, x[i], 7, -680876936); d = ff(d, a, b, c, x[i + 1], 12, -389564586); c = ff(c, d, a, b, x[i + 2], 17, 606105819); b = ff(b, c, d, a, x[i + 3], 22, -1044525330);
+    a = ff(a, b, c, d, x[i + 4], 7, -176418897); d = ff(d, a, b, c, x[i + 5], 12, 1200080426); c = ff(c, d, a, b, x[i + 6], 17, -1473231341); b = ff(b, c, d, a, x[i + 7], 22, -45705983);
+    a = ff(a, b, c, d, x[i + 8], 7, 1770035416); d = ff(d, a, b, c, x[i + 9], 12, -1958414417); c = ff(c, d, a, b, x[i + 10], 17, -42063); b = ff(b, c, d, a, x[i + 11], 22, -1990404162);
+    a = ff(a, b, c, d, x[i + 12], 7, 1804603682); d = ff(d, a, b, c, x[i + 13], 12, -40341101); c = ff(c, d, a, b, x[i + 14], 17, -1502002290); b = ff(b, c, d, a, x[i + 15], 22, 1236535329);
+    a = gg(a, b, c, d, x[i + 1], 5, -165796510); d = gg(d, a, b, c, x[i + 6], 9, -1069501632); c = gg(c, d, a, b, x[i + 11], 14, 643717713); b = gg(b, c, d, a, x[i], 20, -373897302);
+    a = gg(a, b, c, d, x[i + 5], 5, -701558691); d = gg(d, a, b, c, x[i + 10], 9, 38016083); c = gg(c, d, a, b, x[i + 15], 14, -660478335); b = gg(b, c, d, a, x[i + 4], 20, -405537848);
+    a = gg(a, b, c, d, x[i + 9], 5, 568446438); d = gg(d, a, b, c, x[i + 14], 9, -1019803690); c = gg(c, d, a, b, x[i + 3], 14, -187363961); b = gg(b, c, d, a, x[i + 8], 20, 1163531501);
+    a = gg(a, b, c, d, x[i + 13], 5, -1444681467); d = gg(d, a, b, c, x[i + 2], 9, -51403784); c = gg(c, d, a, b, x[i + 7], 14, 1735328473); b = gg(b, c, d, a, x[i + 12], 20, -1926607734);
+    a = hh(a, b, c, d, x[i + 5], 4, -378558); d = hh(d, a, b, c, x[i + 8], 11, -2022574463); c = hh(c, d, a, b, x[i + 11], 16, 1839030562); b = hh(b, c, d, a, x[i + 14], 23, -35309556);
+    a = hh(a, b, c, d, x[i + 1], 4, -1530992060); d = hh(d, a, b, c, x[i + 4], 11, 1272893353); c = hh(c, d, a, b, x[i + 7], 16, -155497632); b = hh(b, c, d, a, x[i + 10], 23, -1094730640);
+    a = hh(a, b, c, d, x[i + 13], 4, 681279174); d = hh(d, a, b, c, x[i], 11, -358537222); c = hh(c, d, a, b, x[i + 3], 16, -722521979); b = hh(b, c, d, a, x[i + 6], 23, 76029189);
+    a = hh(a, b, c, d, x[i + 9], 4, -640364487); d = hh(d, a, b, c, x[i + 12], 11, -421815835); c = hh(c, d, a, b, x[i + 15], 16, 530742520); b = hh(b, c, d, a, x[i + 2], 23, -995338651);
+    a = ii(a, b, c, d, x[i], 6, -198630844); d = ii(d, a, b, c, x[i + 7], 10, 1126891415); c = ii(c, d, a, b, x[i + 14], 15, -1416354905); b = ii(b, c, d, a, x[i + 5], 21, -57434055);
+    a = ii(a, b, c, d, x[i + 12], 6, 1700485571); d = ii(d, a, b, c, x[i + 3], 10, -1894986606); c = ii(c, d, a, b, x[i + 10], 15, -1051523); b = ii(b, c, d, a, x[i + 1], 21, -2054922799);
+    a = ii(a, b, c, d, x[i + 8], 6, 1873313359); d = ii(d, a, b, c, x[i + 15], 10, -30611744); c = ii(c, d, a, b, x[i + 6], 15, -1560198380); b = ii(b, c, d, a, x[i + 13], 21, 1309151649);
+    a = ii(a, b, c, d, x[i + 4], 6, -145523070); d = ii(d, a, b, c, x[i + 11], 10, -1120210379); c = ii(c, d, a, b, x[i + 2], 15, 718787259); b = ii(b, c, d, a, x[i + 9], 21, -343485551);
+    a = safeAdd(a, olda); b = safeAdd(b, oldb); c = safeAdd(c, oldc); d = safeAdd(d, oldd);
+  }
+  return [a, b, c, d];
+}
+function md5(bytes) {
+  return binl2hex(binlMD5(binlFromBytes(bytes), bytes.length * 8));
+}
+function b64urlDecode(s) {
+  var A = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+  s = s.replace(/=+$/, "");
+  var out = [], bits = 0, acc = 0, i, c;
+  for (i = 0; i < s.length; i++) {
+    c = A.indexOf(s.charAt(i));
+    if (c < 0) c = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".indexOf(s.charAt(i));
+    if (c < 0) continue;
+    acc = (acc << 6) | c; bits += 6;
+    if (bits >= 8) { bits -= 8; out.push((acc >> bits) & 255); }
+  }
+  return out;
+}
+var MB_SECRET_BYTES = b64urlDecode("76iRl07s0xSN9jqmEWAt79EBJZulIQIsV64FZr2O");
+function hmacMd5(msg) {
+  var key = MB_SECRET_BYTES, block = 64, i;
+  if (key.length > block) key = utf8Bytes(md5(key).split("").map(function (c) { return String.fromCharCode(parseInt(c, 16)); }).join(""));
+  var k = key.slice(0);
+  while (k.length < block) k.push(0);
+  var inner = [], outer = [];
+  for (i = 0; i < block; i++) { inner.push(k[i] ^ 54); outer.push(k[i] ^ 92); }
+  var m = utf8Bytes(msg);
+  var innerBytes = inner.concat(m);
+  var ih = md5(innerBytes);
+  var ihBytes = [];
+  for (i = 0; i < ih.length; i += 2) ihBytes.push(parseInt(ih.substr(i, 2), 16));
+  return md5(outer.concat(ihBytes));
+}
+// ── mobile app-API (signed, full catalog; fires only when the web front lacks the title) ──
+var MB_HOSTS = ["api6.aoneroom.com", "api5.aoneroom.com", "api4.aoneroom.com", "api3.aoneroom.com", "api.inmoviebox.com"];
+var _mbToken = null, _mbTokenTs = 0, _mbHost = null;
+function mbSortedQuery(q) { return Object.keys(q).sort().map(function (k) { return k + "=" + q[k]; }).join("&"); }
+function mbSign(method, path, query, bodyStr, ts) {
+  var cu = path + (query ? "?" + mbSortedQuery(query) : "");
+  var canon = [method.toUpperCase(), "application/json", "application/json", bodyStr ? String(bodyStr.length) : "", String(ts), bodyStr ? md5(utf8Bytes(bodyStr)) : "", cu].join("\n");
+  return ts + "|2|" + hmacMd5(canon);
+}
+function mbHeaders(method, path, query, bodyStr, token) {
+  var ts = Date.now();
+  var h = {
+    "User-Agent": APP_UA,
+    "Accept": "application/json",
+    "Content-Type": "application/json",
+    "X-Client-Token": ts + "," + md5(utf8Bytes(String(ts).split("").reverse().join(""))),
+    "x-tr-signature": mbSign(method, path, query, bodyStr, ts),
+    "X-Client-Info": JSON.stringify({ package_name: "com.community.oneroom", version_name: "3.0.03.0529.03", version_code: 50020042, os: "android", os_version: "13", install_ch: "ps", device_id: String(Date.now()) + Math.floor(Math.random() * 1e6), install_store: "ps", gaid: "5" + Math.random().toString().slice(2, 12) + "-" + Math.random().toString().slice(2, 14), brand: "Redmi", model: "23078RKD5C", system_language: "en", net: "NETWORK_WIFI", region: "US", timezone: "Asia/Kolkata", sp_code: "40401" }),
+    "X-Client-Status": "0",
+    "X-M-Version": "11.7.0",
+    "X-Forwarded-For": "103.241.224." + (1 + Math.floor(Math.random() * 254))
+  };
+  if (token) h["Authorization"] = "Bearer " + token;
+  return h;
+}
+async function mbToken() {
+  if (_mbToken && Date.now() - _mbTokenTs < TOKEN_TTL) return _mbToken;
+  var _s = stGet("mbtok");
+  if (_s) { _mbToken = _s; _mbTokenTs = Date.now(); return _s; }
+  var q = { page: "1", tabId: "0", version: "" };
+  var hosts = _mbHost ? [_mbHost].concat(MB_HOSTS) : MB_HOSTS;
+  for (var i = 0; i < hosts.length && i < 4; i++) {
+    try {
+      var host = hosts[i];
+      var r = await withTimeout(fetch("https://" + host + "/wefeed-mobile-bff/tab-operating?page=" + encodeURIComponent(q.page) + "&tabId=" + encodeURIComponent(q.tabId) + "&version=", {
+        headers: mbHeaders("GET", "/wefeed-mobile-bff/tab-operating", q, null, null)
+      }), 5000);
+      if (r.status !== 200) continue;
+      var xu = "";
+      try { xu = r.headers.get("x-user") || ""; } catch (eH) {}
+      var tok = "";
+      try { tok = (JSON.parse(xu) || {}).token || ""; } catch (eJ) {}
+      if (tok) {
+        _mbToken = tok; _mbTokenTs = Date.now(); _mbHost = host;
+        stSet("mbtok", tok, TOKEN_TTL);
+        return tok;
+      }
+    } catch (eB) {}
+  }
+  throw new Error("mobile-auth: none");
+}
+async function mobileSearch(title, stype) {
+  var tok = await mbToken();
+  var bodyStr = JSON.stringify({ keyword: title, page: 1, perPage: 20, subjectType: stype, tabId: "All" });
+  var path = "/wefeed-mobile-bff/subject-api/search/v2";
+  var hosts = _mbHost ? [_mbHost].concat(MB_HOSTS) : MB_HOSTS;
+  for (var i = 0; i < hosts.length && i < 3; i++) {
+    try {
+      var host = hosts[i];
+      var r = await withTimeout(fetch("https://" + host + path, {
+        method: "POST",
+        headers: mbHeaders("POST", path, null, bodyStr, tok),
+        body: bodyStr
+      }), 6000);
+      if (r.status !== 200) continue;
+      var j = null;
+      try { j = await r.json(); } catch (eP) {}
+      var res = (j && j.results) || [];
+      return ((res[0] && res[0].subjects) || []);
+    } catch (eS) {}
+  }
+  return [];
+}
+
 // ── TMDB title resolve ──
 async function getTMDB(tmdbId, mediaType) {
   var ck = mediaType + "|" + tmdbId;
@@ -315,6 +483,15 @@ async function getStreamsInner(tmdbId, mediaType, seasonNum, episodeNum) {
     var stype = isSeries ? 2 : 1;
     var items = await withTimeout(searchSubjects(info.title, stype), Math.min(7000, left()));
     var mains = matchSubjects(items, info.title, info.year, isSeries ? wantS : null);
+    if (!mains.length) {
+      // the web front's catalog is thin for some titles — the app's own
+      // signed search carries the full platform catalog (residential IPs)
+      try {
+        var mitems = await withTimeout(mobileSearch(info.title, stype), Math.min(7000, left()));
+        mains = matchSubjects(mitems, info.title, info.year, isSeries ? wantS : null);
+        if (mains.length) log("mobile-search matched " + mains.length + " t=" + (Date.now() - t0) + "ms");
+      } catch (eM) { log("mobile-search err: " + (eM && eM.message)); }
+    }
     if (!mains.length) { log('no match for "' + info.title + '"'); return []; }
     log("subjects " + mains.length + " t=" + (Date.now() - t0) + "ms");
 
