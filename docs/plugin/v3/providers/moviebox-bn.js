@@ -78,6 +78,9 @@ function rowLang(it) {
   }
   var sf = t.match(LANG_SUFFIX);
   if (sf) return prettyLang(sf[1]);
+  var pth = String(it.detailPath || it.shareURL || it.shareUrl || "");
+  var pm = pth.match(new RegExp("(" + LANG_WORDS + ")", "i"));
+  if (pm) return prettyLang(pm[1]);
   return "";
 }
 function stripLangMark(t) {
@@ -203,18 +206,20 @@ function mbHeaders(method, path, query, bodyStr, token) {
   if (token) h["Authorization"] = "Bearer " + token;
   return h;
 }
+var _mbTokFail = 0;
 async function mbToken() {
   if (_mbToken && Date.now() - _mbTokenTs < TOKEN_TTL) return _mbToken;
+  if (Date.now() < _mbTokFail) throw new Error("mobile-auth: cooling");   // flag-negative cache — no repeated 8s stalls
   var _s = stGet("mbtok");
   if (_s) { _mbToken = _s; _mbTokenTs = Date.now(); return _s; }
   var q = { page: "1", tabId: "0", version: "" };
-  var hosts = _mbHost ? [_mbHost].concat(MB_HOSTS) : MB_HOSTS;
-  for (var i = 0; i < hosts.length && i < 2; i++) {
+  var hosts = _mbHost ? [_mbHost] : MB_HOSTS.slice(0, 2);
+  for (var i = 0; i < hosts.length; i++) {
     try {
       var host = hosts[i];
       var r = await withTimeout(fetch("https://" + host + "/wefeed-mobile-bff/tab-operating?page=" + encodeURIComponent(q.page) + "&tabId=" + encodeURIComponent(q.tabId) + "&version=", {
         headers: mbHeaders("GET", "/wefeed-mobile-bff/tab-operating", q, null, null)
-      }), 4000);
+      }), 3500);
       if (r.status !== 200) continue;
       var xu = "";
       try { xu = r.headers.get("x-user") || ""; } catch (eH) {}
@@ -227,6 +232,7 @@ async function mbToken() {
       }
     } catch (eB) {}
   }
+  _mbTokFail = Date.now() + 10 * 60 * 1000;
   throw new Error("mobile-auth: none");
 }
 async function mobileDubs(sid) {
@@ -238,7 +244,7 @@ async function mobileDubs(sid) {
     try {
       var r = await withTimeout(fetch("https://" + host + path + "?subjectId=" + encodeURIComponent(sid) + "&update=0&status=0", {
         headers: mbHeaders("GET", path, q, null, tok)
-      }), 5000);
+      }), 4000);
       if (r.status !== 200) return [];
       var j = null;
       try { j = await r.json(); } catch (eP) {}
@@ -248,25 +254,23 @@ async function mobileDubs(sid) {
   return [];
 }
 async function mobileSearch(title, stype) {
-  var tok = await mbToken();
+  var tok;
+  try { tok = await mbToken(); } catch (eT) { return []; }
   var bodyStr = JSON.stringify({ keyword: title, page: 1, perPage: 20, subjectType: stype, tabId: "All" });
   var path = "/wefeed-mobile-bff/subject-api/search/v2";
-  var hosts = _mbHost ? [_mbHost].concat(MB_HOSTS) : MB_HOSTS;
-  for (var i = 0; i < hosts.length && i < 2; i++) {
-    try {
-      var host = hosts[i];
-      var r = await withTimeout(fetch("https://" + host + path, {
-        method: "POST",
-        headers: mbHeaders("POST", path, null, bodyStr, tok),
-        body: bodyStr
-      }), 5000);
-      if (r.status !== 200) continue;
-      var j = null;
-      try { j = await r.json(); } catch (eP) {}
-      var res = (j && j.results) || [];
-      return ((res[0] && res[0].subjects) || []);
-    } catch (eS) {}
-  }
+  var host = _mbHost || MB_HOSTS[0];
+  try {
+    var r = await withTimeout(fetch("https://" + host + path, {
+      method: "POST",
+      headers: mbHeaders("POST", path, null, bodyStr, tok),
+      body: bodyStr
+    }), 4500);
+    if (r.status !== 200) return [];
+    var j = null;
+    try { j = await r.json(); } catch (eP) {}
+    var res = (j && j.results) || [];
+    return ((res[0] && res[0].subjects) || []);
+  } catch (eS) {}
   return [];
 }
 
@@ -576,25 +580,26 @@ async function getStreamsInner(tmdbId, mediaType, seasonNum, episodeNum, extraTi
       }).catch(function () {}).then(function () { pending--; });
     }
     for (var m2 = 0; m2 < targets.length; m2++) fire(targets[m2], true);
+    var epP = isSeries ? getEpisode(info.num, wantS, wantE).catch(function () { return null; }) : Promise.resolve(null);
     var dubsP = withTimeout(mobileDubs(targets[0].sid), Math.min(6500, left())).then(function (dubs) {
       for (var d = 0; d < dubs.length; d++) {
         var dsid = String(dubs[d].subjectId);
         var seenD = false;
         for (var v = 0; v < targets.length; v++) if (targets[v].sid === dsid) seenD = true;
         if (!seenD && targets.length < 9) {
-          var langD = rowLang(dubs[d]) || prettyLang(dubs[d].lanName || dubs[d].langName || dubs[d].title || "");
+          var langD = rowLang(dubs[d]) || prettyLang(dubs[d].lanName || dubs[d].langName || dubs[d].language || dubs[d].lan || dubs[d].displayName || dubs[d].name || dubs[d].title || "");
           targets.push({ sid: dsid, dp: String(dubs[d].detailPath || targets[0].dp || ""), lang: langD, main: false });
           fire(targets[targets.length - 1], false);
         }
       }
-      log("dubs " + dubs.length + " (langs: " + dubs.map(function (x) { return prettyLang(x.lanName || x.langName || x.title || "") || "?"; }).join(",") + ") t=" + (Date.now() - t0) + "ms");
+      log("dubs " + dubs.length + " (langs: " + dubs.map(function (x) { return prettyLang(x.lanName || x.langName || x.language || x.lan || x.displayName || x.name || x.title || "") || (String(x.detailPath || "").match(new RegExp("(" + LANG_WORDS + ")", "i")) || [])[1] || "?"; }).join(",") + ") t=" + (Date.now() - t0) + "ms");
       dubDone = true;
     }).catch(function () { dubDone = true; });
 
     // give the dub list a bounded window (never the whole budget) — late
     // dub subjects still join the wave and the hard cap answers fast
-    await Promise.race([dubsP, new Promise(function (r) { setTimeout(r, Math.min(3000, Math.max(600, left()))); })]);
-    var deadline = Date.now() + Math.min(Math.max(1200, left()), 4000);
+    await Promise.race([dubsP, new Promise(function (r) { setTimeout(r, Math.min(2500, Math.max(600, left()))); })]);
+    var deadline = Date.now() + Math.min(Math.max(1200, left()), 3000);
     while (pending > 0 && Date.now() < deadline) {
       await new Promise(function (r) { setTimeout(r, 90); });
     }
@@ -627,7 +632,7 @@ async function getStreamsInner(tmdbId, mediaType, seasonNum, episodeNum, extraTi
     }
     rows.sort(function (a, b) { return b.s.res - a.s.res; });
     var epT = null;
-    if (isSeries) epT = await getEpisode(info.num, wantS, wantE);
+    if (isSeries) epT = await Promise.race([epP, new Promise(function (r) { setTimeout(function () { r(null); }, 2000); })]);
     for (var rI = 0; rI < rows.length && cards.length < 10; rI++) {
       var row = rows[rI];
       var base2 = row.s.url.split("?")[0];
