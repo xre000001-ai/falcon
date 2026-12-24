@@ -1,6 +1,6 @@
 {
   "name": "Falcon",
-  "version": "3.7.46",
+  "version": "3.7.47",
   "description": "Netflix, Prime Video, Disney+ (Hotstar) & Zee5 desi serials — multi-audio, subtitles, validated streams.",
   "author": "Falcon",
   "scrapers": [
@@ -8,7 +8,7 @@
       "id": "netflix",
       "name": "Netflix",
       "description": "Movies & series · multi-audio · subtitles",
-      "version": "3.7.46",
+      "version": "3.7.47",
       "filename": "providers/netflix.js",
       "supportedTypes": [
         "movie",
@@ -28,7 +28,7 @@
       "id": "hotstar",
       "name": "Disney+",
       "description": "Disney+ / Hotstar source — multi-audio, subtitles.",
-      "version": "3.7.46",
+      "version": "3.7.47",
       "filename": "providers/hotstar.js",
       "supportedTypes": [
         "movie",
@@ -50,7 +50,7 @@
       "id": "prime",
       "name": "Prime Video",
       "description": "Movies & series · multi-audio · subtitles",
-      "version": "3.7.46",
+      "version": "3.7.47",
       "filename": "providers/prime.js",
       "supportedTypes": [
         "movie",

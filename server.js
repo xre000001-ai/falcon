@@ -10,7 +10,7 @@ const TMDB_KEY = '439c478a771f35c05022f9feabcca01c';
 // প্রক্রিয়া-সুরক্ষা: অস্থির-উৎসের-কোনো-async-ব্যর্থতাও সার্ভার-মারবে-না (ইনস্টল/স্ট্রিম-সর্বদা-উপলব্ধ)
 process.on('uncaughtException', (e) => { try { console.log('[falcon] uncaughtException:', (e && e.message || e).toString().slice(0, 100)); } catch (eL) {} });
 process.on('unhandledRejection', (e) => { try { console.log('[falcon] unhandledRejection:', String(e && (e.message || e)).slice(0, 100)); } catch (eL) {} });
-const VERSION = '3.7.46';
+const VERSION = '3.7.47';
 const ALL_SOURCES = ['netflix', 'hotstar', 'prime'];
 
 const providers = {};
