@@ -164,8 +164,9 @@ function pickArchive(arcs, isSeries) {
   var pat = isSeries ? /single\s*episode/i : /links/i;
   var tier = arcs.filter(function (a) { return pat.test(a.text); });
   if (!tier.length) tier = arcs;
-  for (var r = 1080; r >= 480; r -= 120) {
-    var hit = tier.filter(function (a) { return a.text.indexOf(String(r)) >= 0; })[0];
+  for (var r = 2160; r >= 480; r = r === 2160 ? 1080 : (r === 1080 ? 720 : (r === 720 ? 480 : 0))) {
+    var pat2 = r === 2160 ? /4K|2160/i : String(r);
+    var hit = tier.filter(function (a) { return a.text.indexOf(String(pat2)) >= 0; })[0];
     if (hit) return hit;
   }
   return tier[0] || null;
@@ -201,11 +202,37 @@ async function archiveLink(arcUrl, wantE, isSeries) {
   }
   var mg = sec.match(/https?:\/\/gofile\.io\/d\/[A-Za-z0-9]+/i);
   if (mg) gf = mg[0];
-  var res = hub ? { hub: hub } : (pd ? { pd: pd } : (gf ? { gf: gf } : false));
+  // GDFlix family: their "DRIVEBOT" direct anchor (live on some instances)
+  var mdb = sec.match(/https?:\/\/drivebot\.sbs\/download\?id=[^"'\s<>]+/i);
+  var db = mdb ? mdb[0].replace(/&amp;/g, "&") : null;
+  var res = hub ? { hub: hub } : (pd ? { pd: pd } : (gf ? { gf: gf } : (db ? { db: db } : false)));
   if (hub && pd) res.pd = pd;
+  if (db && !res.db) res.db = db;
   if (res) { cachePut(_linkCache, ck, res); stSet(ck, res, LINK_TTL); }
   else { cachePut(_linkCache, ck, false); stSet(ck, false, LINK_TTL); }
   return res === false ? null : res;
+}
+
+// drivebot direct probe — the GDFlix direct family (dead instances skipped)
+async function drivebotDirect(dbUrl) {
+  var ck = "db|" + dbUrl;
+  var hit = cacheGet(_linkCache, ck, LINK_TTL);
+  if (hit === false) return null;
+  if (hit) return hit;
+  var out = false;
+  try {
+    var r = await withTimeout(fetch(dbUrl, { headers: { "User-Agent": KD_UA }, redirect: "follow" }), 7000);
+    if (r.ok && /r2\.cloudflarestorage|\.mkv|\.mp4|octet-stream|video/i.test((r.headers.get("content-type") || "") + "")) {
+      out = { url: r.url || dbUrl, kind: "db", name: "" };
+    } else if (r.ok) {
+      // follow an html redirect page if it carries the file
+      var tx = await r.text();
+      var mr = tx.match(/https:\/\/[^"\'\s<>]*(r2\.cloudflarestorage|\.(mkv|mp4))[^"\'\s<>]*/i);
+      if (mr) out = { url: mr[0], kind: "db", name: "" };
+    }
+  } catch (eD) {}
+  cachePut(_linkCache, ck, out); stSet(ck, out, LINK_TTL);
+  return out === false ? null : out;
 }
 
 var LANG_MAP = [["HIN", "Hindi"], ["HINDI", "Hindi"], ["KOR", "Korean"], ["ENG", "English"], ["TAM", "Tamil"], ["TEL", "Telugu"], ["PUN", "Punjabi"], ["CHN", "Chinese"], ["MAND", "Chinese"], ["JPN", "Japanese"], ["THAI", "Thai"], ["TUR", "Turkish"], ["BAN", "Bangla"], ["BEN", "Bangla"], ["SPA", "Spanish"], ["FRE", "French"], ["RUS", "Russian"], ["POL", "Polish"]];
@@ -290,6 +317,7 @@ async function getStreamsInner(tmdbId, mediaType, seasonNum, episodeNum, extraTi
       var direct = null, name = "";
       if (t2.hub) { direct = await withTimeout(resolveHub(t2.hub), Math.min(8000, left())); name = direct && direct.name || ""; }
       if (!direct && t2.pd) direct = { url: t2.pd.replace(/pixeldrain\.[a-z]+\/u\//i, "pixeldrain.dev/api/file/"), kind: "pd", name: name };
+      if (!direct && t2.db) direct = await withTimeout(drivebotDirect(t2.db), Math.min(7000, left()));
       if (!direct || !direct.url) continue;
 
       var res = resFromName(direct.url) || resFromName(name) || (tiers[0] && parseInt(String(tiers[0].text.match(/(1080|720|480)/)) || 0, 10)) || 1080;
