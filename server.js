@@ -11,7 +11,7 @@ const TMDB_KEY = '439c478a771f35c05022f9feabcca01c';
 process.on('uncaughtException', (e) => { try { console.log('[falcon] uncaughtException:', (e && e.message || e).toString().slice(0, 100)); } catch (eL) {} });
 process.on('unhandledRejection', (e) => { try { console.log('[falcon] unhandledRejection:', String(e && (e.message || e)).slice(0, 100)); } catch (eL) {} });
 const VERSION = '1.0.0';
-const ALL_SOURCES = ['netflix', 'hotstar', 'prime', 'moviebox', 'katdrama'];
+const ALL_SOURCES = ['netflix', 'hotstar', 'prime', 'moviebox', 'katdrama', 'movies4u'];
 
 const providers = {};
 for (const id of ALL_SOURCES) {

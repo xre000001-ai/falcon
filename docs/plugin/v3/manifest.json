@@ -112,6 +112,35 @@
       ],
       "logo": "https://xre000001-ai.github.io/falcon/kd-logo.svg",
       "settings": false
+    },
+    {
+      "id": "movies4u",
+      "name": "Movies4u",
+      "description": "Bollywood · Hollywood · South · Series · multi-audio direct files",
+      "version": "1.0.0",
+      "filename": "providers/movies4u-100.js",
+      "supportedTypes": [
+        "movie",
+        "tv"
+      ],
+      "contentLanguage": [
+        "hi",
+        "en",
+        "ta",
+        "te",
+        "ml",
+        "kn",
+        "bn",
+        "pa",
+        "mr",
+        "gu"
+      ],
+      "formats": [
+        "mp4",
+        "mkv"
+      ],
+      "logo": "https://xre000001-ai.github.io/falcon/m4u-logo.svg",
+      "settings": false
     }
   ]
 }
