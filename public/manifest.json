@@ -87,6 +87,31 @@
       ],
       "logo": "https://movieboxonline.org/favicon.png",
       "settings": true
+    },
+    {
+      "id": "katdrama",
+      "name": "KatDrama",
+      "description": "Asian dramas & movies · multi-dub · direct files",
+      "version": "1.0.0",
+      "filename": "providers/katdrama.js",
+      "supportedTypes": [
+        "movie",
+        "tv"
+      ],
+      "contentLanguage": [
+        "hi",
+        "ko",
+        "en",
+        "zh",
+        "ja",
+        "tr",
+        "th"
+      ],
+      "formats": [
+        "mp4"
+      ],
+      "logo": "https://xre000001-ai.github.io/falcon/kd-logo.svg",
+      "settings": false
     }
   ]
 }
