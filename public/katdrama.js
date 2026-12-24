@@ -172,6 +172,14 @@ function pickArchive(arcs, isSeries) {
   return tier[0] || null;
 }
 
+function archiveTiers(arcs, isSeries) {
+  var pat = isSeries ? /single\s*episode/i : /links/i;
+  var tier = arcs.filter(function (a) { return pat.test(a.text); });
+  if (!tier.length) tier = arcs;
+  function rOf(t) { if (/4K|2160/i.test(t)) return 2160; var m = String(t).match(/(1080|720|480)/); return m ? parseInt(m[1], 10) : 0; }
+  return tier.slice().sort(function (a, b) { return rOf(b.text) - rOf(a.text); });
+}
+
 async function archiveLink(arcUrl, wantE, isSeries) {
   var ck = "a|" + arcUrl + "|" + (isSeries ? wantE : "m");
   var hit = cacheGet(_linkCache, ck, LINK_TTL);
@@ -205,32 +213,47 @@ async function archiveLink(arcUrl, wantE, isSeries) {
   // GDFlix family: their "DRIVEBOT" direct anchor (live on some instances)
   var mdb = sec.match(/https?:\/\/drivebot\.sbs\/download\?id=[^"'\s<>]+/i);
   var db = mdb ? mdb[0].replace(/&amp;/g, "&") : null;
-  var res = hub ? { hub: hub } : (pd ? { pd: pd } : (gf ? { gf: gf } : (db ? { db: db } : false)));
+  // GDFlix file pages carry per-file buttons (pixeldrain / MGT direct / fast cloud)
+  var mgd = sec.match(/https?:\/\/[a-z0-9.-]*gdflix\.[a-z]+\/file\/[A-Za-z0-9]+/i);
+  var gd = mgd ? mgd[0] : null;
+  var res = hub ? { hub: hub } : (pd ? { pd: pd } : (gd ? { gd: gd } : (gf ? { gf: gf } : (db ? { db: db } : false))));
   if (hub && pd) res.pd = pd;
-  if (db && !res.db) res.db = db;
+  if (gd && !res.gd) res.gd = gd;
   if (res) { cachePut(_linkCache, ck, res); stSet(ck, res, LINK_TTL); }
   else { cachePut(_linkCache, ck, false); stSet(ck, false, LINK_TTL); }
   return res === false ? null : res;
 }
 
-// drivebot direct probe — the GDFlix direct family (dead instances skipped)
-async function drivebotDirect(dbUrl) {
-  var ck = "db|" + dbUrl;
+// GDFlix file page → pick a playable mirror (pixeldrain first, MGT worker direct second)
+async function resolveGdflix(gdUrl) {
+  var ck = "g|" + gdUrl;
   var hit = cacheGet(_linkCache, ck, LINK_TTL);
   if (hit === false) return null;
   if (hit) return hit;
+  var _s = stGet(ck);
+  if (_s === false) { cachePut(_linkCache, ck, false); return null; }
+  if (_s) { cachePut(_linkCache, ck, _s); return _s; }
   var out = false;
   try {
-    var r = await withTimeout(fetch(dbUrl, { headers: { "User-Agent": KD_UA }, redirect: "follow" }), 7000);
-    if (r.ok && /r2\.cloudflarestorage|\.mkv|\.mp4|octet-stream|video/i.test((r.headers.get("content-type") || "") + "")) {
-      out = { url: r.url || dbUrl, kind: "db", name: "" };
-    } else if (r.ok) {
-      // follow an html redirect page if it carries the file
-      var tx = await r.text();
-      var mr = tx.match(/https:\/\/[^"\'\s<>]*(r2\.cloudflarestorage|\.(mkv|mp4))[^"\'\s<>]*/i);
-      if (mr) out = { url: mr[0], kind: "db", name: "" };
+    var html = await kdFetch(gdUrl, 8000);
+    var name = "";
+    var mt = html.match(/<title>([^<]+)<\/title>/);
+    if (mt) name = htmlUnesc(mt[1]).replace(/^\s*GDFlix\s*\|\s*/i, "").trim();
+    var mpd = html.match(/https?:\/\/pixeldrain\.[a-z]+\/u\/[A-Za-z0-9]+/i);
+    if (mpd) {
+      out = { url: mpd[0].replace(/pixeldrain\.[a-z]+\/u\//i, "pixeldrain.dev/api/file/"), kind: "gdflix-pd", name: name };
+    } else {
+      // MGT direct worker link (hex::hex path only) — probe once with Range; dead instances skipped
+      var mmg = html.match(/https?:\/\/(?!validate\.)(?!multiup\.)[a-z0-9.-]+\.workers\.dev\/[a-f0-9]{16,}(?:::[a-f0-9]{8,})?/i);
+      if (mmg) {
+        var mgtUrl = htmlUnesc(mmg[0]);
+        try {
+          var r = await withTimeout(fetch(mgtUrl, { headers: { "User-Agent": KD_UA, "Range": "bytes=0-0", "Referer": gdUrl } }), 4500);
+          if (r.status === 200 || r.status === 206) out = { url: mgtUrl, kind: "gdflix-mgt", name: name };
+        } catch (eM) {}
+      }
     }
-  } catch (eD) {}
+  } catch (eG) {}
   cachePut(_linkCache, ck, out); stSet(ck, out, LINK_TTL);
   return out === false ? null : out;
 }
@@ -305,22 +328,22 @@ async function getStreamsInner(tmdbId, mediaType, seasonNum, episodeNum, extraTi
     for (var p = 0; p < posts.length; p++) {
       var pa = await withTimeout(postArchives(posts[p].slug), Math.min(7000, left()));
       if (!pa.arcs || !pa.arcs.length) continue;
-      // quality tiers: 1080 → 720 → 480; each tier's archive may miss the episode
-      var tiers = [pickArchive(pa.arcs, isSeries)];
-      var t2 = null;
-      for (var tryI = 0; tryI < tiers.length && !t2; tryI++) {
+      // quality tiers: 4K → 1080 → 720 → 480; first tier yielding a playable direct wins
+      var tiers = archiveTiers(pa.arcs, isSeries).slice(0, 3);
+      for (var tryI = 0; tryI < tiers.length; tryI++) {
         if (!tiers[tryI]) continue;
         var lk = await withTimeout(archiveLink(tiers[tryI].url, wantE, isSeries), Math.min(7000, left()));
-        if (lk) t2 = lk;
-      }
-      if (!t2) continue;
-      var direct = null, name = "";
-      if (t2.hub) { direct = await withTimeout(resolveHub(t2.hub), Math.min(8000, left())); name = direct && direct.name || ""; }
-      if (!direct && t2.pd) direct = { url: t2.pd.replace(/pixeldrain\.[a-z]+\/u\//i, "pixeldrain.dev/api/file/"), kind: "pd", name: name };
-      if (!direct && t2.db) direct = await withTimeout(drivebotDirect(t2.db), Math.min(7000, left()));
-      if (!direct || !direct.url) continue;
+        log("tier [" + tiers[tryI].text + "] → " + (lk ? Object.keys(lk).join("+") : "none"));
+        if (!lk) continue;
+        var direct = null, name = "";
+        if (lk.hub) { direct = await withTimeout(resolveHub(lk.hub), Math.min(8000, left())); name = direct && direct.name || ""; }
+        if (!direct && lk.pd) direct = { url: lk.pd.replace(/pixeldrain\.[a-z]+\/u\//i, "pixeldrain.dev/api/file/"), kind: "pd", name: name };
+        if (!direct && lk.gd) { direct = await withTimeout(resolveGdflix(lk.gd), Math.min(9000, left())); if (direct && direct.name) name = direct.name; }
+        log("direct: " + (direct ? direct.kind + " name=" + String(direct.name || "").slice(0, 40) : "NULL"));
+        if (!direct || !direct.url) continue;
+        if (!name && direct.name) name = direct.name;
 
-      var res = resFromName(direct.url) || resFromName(name) || (tiers[0] && parseInt(String(tiers[0].text.match(/(1080|720|480)/)) || 0, 10)) || 1080;
+      var res = resFromName(direct.url) || resFromName(name) || (tiers[0] && parseInt(String(tiers[0].text.match(/(2160|1080|720|480)/)) || 0, 10)) || 1080;
       var lang = langFromName(name || direct.url) || (/hindi/i.test(posts[p].title) ? "Hindi Dub" : /english/i.test(posts[p].title) ? "English Dub" : /eng sub/i.test(posts[p].title) ? "Eng Sub" : "Original");
 
       var epT = null;
@@ -352,6 +375,7 @@ async function getStreamsInner(tmdbId, mediaType, seasonNum, episodeNum, extraTi
       log("returning " + cards.length + " card (" + direct.kind + ") t=" + (Date.now() - t0) + "ms");
       cachePut(_linkCache, "cards|" + ck, cards); stSet("cards|" + ck, cards, LINK_TTL);
       return cards;
+      }
     }
     log("no playable link in " + posts.length + " post(s)");
     return [];
