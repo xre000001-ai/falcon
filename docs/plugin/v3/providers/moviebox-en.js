@@ -662,9 +662,9 @@ async function getStreamsInner(tmdbId, mediaType, seasonNum, episodeNum, extraTi
         provider: "moviebox",
         audio: 1,
         subs: false,
-        type: isSeries ? "tv" : "movie"
+        type: isSeries ? "tv" : "movie",
+        size: lang
       });
-      if (row.s.size) cards[cards.length - 1].size = fmtSize(row.s.size);
     }
     log("returning " + cards.length + " card(s) t=" + (Date.now() - t0) + "ms");
     if (cards.length) { cachePut(_cardCache, ck, cards); stSet("cards:" + ck, cards, CARD_TTL); }
