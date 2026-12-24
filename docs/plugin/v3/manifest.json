@@ -72,7 +72,7 @@
       "id": "moviebox",
       "name": "MovieBox",
       "description": "Movies & series · progressive MP4 · multi-audio",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "filename": "providers/moviebox.js",
       "supportedTypes": [
         "movie",
@@ -92,7 +92,7 @@
       "id": "movieboxorig",
       "name": "MovieBox Original",
       "description": "Movies & series · original audio · progressive MP4",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "filename": "providers/movieboxorig.js",
       "supportedTypes": [
         "movie",
