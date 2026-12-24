@@ -92,7 +92,7 @@
       "id": "katdrama",
       "name": "KatDrama",
       "description": "Asian dramas & movies · multi-dub · direct files",
-      "version": "1.0.7",
+      "version": "1.0.8",
       "filename": "providers/katdrama.js",
       "supportedTypes": [
         "movie",
@@ -117,8 +117,8 @@
       "id": "movies4u",
       "name": "Movies4u",
       "description": "Bollywood · Hollywood · South · Series · multi-audio direct files",
-      "version": "1.0.0",
-      "filename": "providers/movies4u-100.js",
+      "version": "1.0.1",
+      "filename": "providers/movies4u.js",
       "supportedTypes": [
         "movie",
         "tv"

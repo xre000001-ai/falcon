@@ -230,22 +230,25 @@ async function resolveHub(hubUrl) {
   var name = "";
   var mt = html.match(/<title>([^<]+)<\/title>/);
   if (mt) name = htmlUnesc(mt[1]).trim();
-  var mr2 = html.match(/https:\/\/[a-f0-9]{16,}\.r2\.cloudflarestorage\.com\/hub\/[^"'\s\\]+/);
+  var hx = String(html).replace(/\\u0026/gi, "&");
+  var mr2 = hx.match(/https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)*\.r2\.cloudflarestorage\.com\/[^"'\s\\]+/);
   var mgx = html.match(/href="(https?:\/\/gamerxyt\.com\/hubcloud\.php\?[^"]+)"/);
   var mpd = html.match(/https?:\/\/pixeldrain\.[a-z]+\/u\/[A-Za-z0-9]+/i);
   var out = null;
-  if (mr2) out = { url: htmlUnesc(mr2[0]), kind: "r2", name: name };
-  else if (mpd) out = { url: mpd[0].replace(/pixeldrain\.[a-z]+\/u\//i, "pixeldrain.dev/api/file/"), kind: "pd", name: name };
-  else if (mgx) {
+  if (mr2 && (await r2Alive(htmlUnesc(mr2[0])))) out = { url: htmlUnesc(mr2[0]), kind: "r2", name: name };
+  if (!out && mpd) out = await pdDirect(mpd[0], name);
+  if (!out && mgx) {
     var gx = await m4Fetch(htmlUnesc(mgx[1]).replace(/&amp;/g, "&"), 7000);
-    var gr2 = gx.match(/https:\/\/[a-f0-9]{16,}\.r2\.cloudflarestorage\.com\/hub\/[^"'\s\\]+/);
-    var gpd = gx.match(/https?:\/\/pixeldrain\.[a-z]+\/u\/[A-Za-z0-9]+/i);
-    var ggf = gx.match(/https?:\/\/gofile\.io\/d\/[A-Za-z0-9]+/i);
-    if (gr2) out = { url: htmlUnesc(gr2[0]), kind: "r2", name: name };
-    else if (gpd) out = { url: gpd[0].replace(/pixeldrain\.[a-z]+\/u\//i, "pixeldrain.dev/api/file/"), kind: "pd", name: name };
-    else if (ggf) out = { url: htmlUnesc(ggf[0]), kind: "gf", name: name };
-    else out = false;
-  } else out = false;
+    var gxd = String(gx).replace(/\\u0026/gi, "&");
+    var gr2 = gxd.match(/https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)*\.r2\.cloudflarestorage\.com\/[^"'\s\\]+/);
+    var gpd = gxd.match(/https?:\/\/pixeldrain\.[a-z]+\/u\/[A-Za-z0-9]+/i);
+    var ggf = gxd.match(/https?:\/\/gofile\.io\/d\/[A-Za-z0-9]+/i);
+    if (!out && gr2 && (await r2Alive(htmlUnesc(gr2[0])))) out = { url: htmlUnesc(gr2[0]), kind: "r2", name: name };
+    if (!out && gpd) out = await pdDirect(gpd[0], name);
+    if (!out && ggf) out = await gfDirect(htmlUnesc(ggf[0]));
+    if (!out) out = false;
+  } else if (!out) out = false;
+  log("hub " + hubUrl.slice(-20) + " → " + (out && out.kind ? out.kind : (out === false ? "dead" : "null")));
   cachePut(_linkCache, ck, out); stSet(ck, out, LINK_TTL);
   return out === false ? null : out;
 }
@@ -266,7 +269,7 @@ async function resolveGdflixAll(gdUrl) {
     var mt = html.match(/<title>([^<]+)<\/title>/);
     if (mt) name = htmlUnesc(mt[1]).replace(/^\s*GDFlix\s*\|\s*/i, "").trim();
     var mpd = html.match(/https?:\/\/pixeldrain\.[a-z]+\/u\/[A-Za-z0-9]+/i);
-    if (mpd) found.push({ url: mpd[0].replace(/pixeldrain\.[a-z]+\/u\//i, "pixeldrain.dev/api/file/"), kind: "gdflix-pd", name: name });
+    if (mpd) found.push(pdDirect(mpd[0], name).then(function (d) { return d ? { url: d.url, kind: "gdflix-pd", name: name } : null; }).catch(function () { return null; }));
     var mmg = html.match(/https?:\/\/(?!validate\.)(?!multiup\.)[a-z0-9.-]+\.workers\.dev\/[a-f0-9]{16,}(?:::[a-f0-9]{8,})?/i);
     if (mmg) {
       var mgtUrl = htmlUnesc(mmg[0]);
@@ -301,6 +304,58 @@ async function resolveGdflixAll(gdUrl) {
 }
 
 // ── filename helpers ──
+// pixeldrain mirror guard: mirrored file must match the page's file
+async function pdCheck(pdUrl, pageName) {
+  var ck = "pn|" + pdUrl;
+  var hit = cacheGet(_linkCache, ck, LINK_TTL);
+  if (hit !== null) return hit === "1";
+  var nm = "";
+  try {
+    var j = await withTimeout(fetch(pdUrl.replace(/\/$/, "").replace(/\/u\//, "/api/file/") + "/info", { headers: { "User-Agent": M4U_UA } }), 2500).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; });
+    nm = (j && j.name) || "";
+  } catch (eP) {}
+  var ok = true;
+  if (nm && pageName) {
+    var e1 = epFromName(nm), e2 = epFromName(pageName);
+    if (e1 != null && e2 != null) ok = String(e1) === String(e2);   // both EP-tagged → must match
+    // otherwise accept (movie files, naming styles differ)
+  }
+  cachePut(_linkCache, ck, ok ? "1" : "0"); stSet(ck, ok ? "1" : "0", LINK_TTL);
+  return ok;
+}
+async function r2Alive(r2Url) {
+  var ck = "rp|" + r2Url.split("?")[0];
+  var hit = cacheGet(_linkCache, ck, LINK_TTL);
+  if (hit !== null) return hit === "1";
+  var ok = false;
+  try {
+    var r = await withTimeout(fetch(r2Url, { headers: { "User-Agent": M4U_UA, "Range": "bytes=0-0" }, redirect: "manual" }), 3500);
+    ok = r.status === 206 || r.status === 200;
+  } catch (eR) {}
+  cachePut(_linkCache, ck, ok ? "1" : "0"); stSet(ck, ok ? "1" : "0", LINK_TTL);
+  return ok;
+}
+async function pdDirect(pdUrl, pageName) {
+  if (!(await pdCheck(pdUrl, pageName))) return null;
+  return { url: pdUrl.replace(/pixeldrain\.[a-z]+\/u\//i, "pixeldrain.dev/api/file/"), kind: "pd", name: pageName || "" };
+}
+var _gfTok = { t: "", at: 0 };
+async function gfDirect(gfUrl) {
+  try {
+    if (!_gfTok.t || Date.now() - _gfTok.at > 600000) {
+      var a = await withTimeout(fetch("https://api.gofile.io/accounts", { method: "POST" }), 3000).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; });
+      _gfTok.t = (a && a.data && a.data.token) || ""; _gfTok.at = Date.now();
+    }
+    if (!_gfTok.t) return null;
+    var id = (String(gfUrl).match(/gofile\.io\/d\/([A-Za-z0-9]+)/) || [])[1];
+    if (!id) return null;
+    var c = await withTimeout(fetch("https://api.gofile.io/contents/" + id, { headers: { Authorization: "Bearer " + _gfTok.t } }), 3500).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; });
+    var ch = (c && c.data && c.data.children) || {};
+    for (var k in ch) if (ch[k] && ch[k].link) return { url: ch[k].link, kind: "gf", name: ch[k].name || "" };
+  } catch (eG) {}
+  return null;
+}
+
 var LANG_MAP = [["MULTI", "Multi Audio"], ["HIN", "Hindi"], ["HINDI", "Hindi"], ["KOR", "Korean"], ["ENG", "English"], ["TAM", "Tamil"], ["TEL", "Telugu"], ["PUN", "Punjabi"], ["CHN", "Chinese"], ["MAND", "Chinese"], ["JPN", "Japanese"], ["THAI", "Thai"], ["TUR", "Turkish"], ["BAN", "Bangla"], ["BEN", "Bangla"], ["SPA", "Spanish"], ["FRE", "French"], ["RUS", "Russian"], ["MAR", "Marathi"], ["GUJ", "Gujarati"]];
 function langFromName(name) {
   var up = String(name || "").toUpperCase(), out = [];
