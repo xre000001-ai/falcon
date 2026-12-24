@@ -52,6 +52,13 @@ function cleanTitle(t) {
   return s.replace(/\s+/g, " ").trim();
 }
 function pad2(n) { return (n < 10 ? "0" : "") + n; }
+function fmtSize(n) {
+  var b = Number(n) || 0;
+  if (!b) return "";
+  if (b >= 1073741824) return (b / 1073741824).toFixed(1) + "GB";
+  if (b >= 1048576) return Math.round(b / 1048576) + "MB";
+  return Math.round(b / 1024) + "KB";
+}
 function prettyLang(raw) {
   var s = String(raw || "").replace(/\s*dub\b/i, "").replace(/\s*audio\b/i, "").trim();
   if (!s) return "";
@@ -236,7 +243,7 @@ async function mobileDubs(sid) {
         if (r.status !== 200) continue;
         var j = null;
         try { j = await r.json(); } catch (eP) {}
-        return (((j && j.data) || {}).dubs || []).filter(function (x) { return x && x.subjectId; }).slice(0, 4);
+        return (((j && j.data) || {}).dubs || []).filter(function (x) { return x && x.subjectId; });
       } catch (eH) {}
     }
   } catch (eT) {}
@@ -426,7 +433,8 @@ async function webPlay(sid, dp, se, ep) {
   var page = WEB_SITE + "/videoPlayPage/" + dp;
   var sep = se ? ("&se=" + encodeURIComponent(se) + "&ep=" + encodeURIComponent(ep)) : "";
   try {
-    await withTimeout(fetch(page, { headers: { "User-Agent": WEB_UA, "Accept": "text/html" } }), 5000).catch(function () {});
+    // measured: the play endpoint answers with the exact Referer alone —
+    // no page pre-fetch, no auth (saves a serial round-trip per subject)
     var r = await withTimeout(fetch(WEB_SITE + "/wefeed-h5api-bff/subject/play?subjectId=" + encodeURIComponent(sid) + sep + "&detailPath=" + encodeURIComponent(dp), {
       headers: {
         "Accept": "application/json", "User-Agent": WEB_UA, "Origin": WEB_SITE,
@@ -490,7 +498,7 @@ function streamHeaders() {
 
 async function warmup() {
   var t0 = Date.now();
-  var jobs = [h5Token().catch(function () { return null; }), frontJwt().catch(function () { return null; })];
+  var jobs = [h5Token().catch(function () { return null; }), frontJwt().catch(function () { return null; }), mbToken().catch(function () { return null; })];
   await Promise.race([Promise.all(jobs), new Promise(function (r) { setTimeout(r, 6000); })]);
   log("warm done t=" + (Date.now() - t0) + "ms");
 }
@@ -532,31 +540,41 @@ async function getStreamsInner(tmdbId, mediaType, seasonNum, episodeNum, extraTi
     // separate rows ("Money Heist [English] S1-S5") — rowLang() labels them
     var targets = [];
     for (var m = 0; m < mains.length; m++) targets.push({ sid: String(mains[m].subjectId), dp: String(mains[m].detailPath || ""), lang: rowLang(mains[m]), main: true });
-    // full audio: the app API lists every dub of the title (residential IPs)
-    var dubLists = await Promise.all(targets.slice(0, 1).map(function (t) { return withTimeout(mobileDubs(t.sid), Math.min(6500, left())).catch(function () { return []; }); }));
-    for (var d1 = 0; d1 < dubLists.length; d1++) {
-      for (var d2 = 0; d2 < dubLists[d1].length; d2++) {
-        var db = dubLists[d1][d2];
-        var dsid = String(db.subjectId);
-        var seenD = false;
-        for (var v2 = 0; v2 < targets.length; v2++) if (targets[v2].sid === dsid) seenD = true;
-        if (!seenD && targets.length < 6) targets.push({ sid: dsid, dp: targets[d1].dp, lang: prettyLang(db.lanName || db.langName || db.title || ""), main: false });
-      }
-    }
-    log("targets " + targets.length + " (langs: " + targets.map(function (t) { return t.lang || "orig"; }).join(",") + ") t=" + (Date.now() - t0) + "ms");
 
-    // parallel: web-play for every subject + h5-play for mains
-    var jobs = targets.map(function (t) {
-      var jp = t.main ? h5Play(t.sid, t.dp, isSeries ? wantS : 0, isSeries ? wantE : 0).catch(function () { return []; }) : Promise.resolve([]);
-      return Promise.all([webPlay(t.sid, t.dp, isSeries ? wantS : 0, isSeries ? wantE : 0).catch(function () { return []; }), jp]).then(function (rr) {
-        return { t: t, streams: rr[0].concat(rr[1]) };
-      });
-    });
-    var got = await Promise.race([Promise.all(jobs), new Promise(function (r) { setTimeout(function () { r([]); }, Math.max(1200, left())); })]);
-    if (!got.length) { // race timeout — take whatever resolved (jobs never reject)
-      got = [];
-      log("stream race timeout at t=" + (Date.now() - t0) + "ms");
+    // everything fires at once: play wave for the mains now, the app-API
+    // dub list rides in parallel and its subjects join the same wave
+    var collected = [], pending = 0, dubDone = false;
+    function fire(t, useH5) {
+      pending++;
+      var wp = webPlay(t.sid, t.dp, isSeries ? wantS : 0, isSeries ? wantE : 0).catch(function () { return []; });
+      var hp = useH5 ? h5Play(t.sid, t.dp, isSeries ? wantS : 0, isSeries ? wantE : 0).catch(function () { return []; }) : Promise.resolve([]);
+      Promise.all([wp, hp]).then(function (rr) {
+        collected.push({ t: t, streams: rr[0].concat(rr[1]) });
+      }).catch(function () {}).then(function () { pending--; });
     }
+    for (var m2 = 0; m2 < targets.length; m2++) fire(targets[m2], true);
+    var dubsP = withTimeout(mobileDubs(targets[0].sid), Math.min(6500, left())).then(function (dubs) {
+      for (var d = 0; d < dubs.length; d++) {
+        var dsid = String(dubs[d].subjectId);
+        var seenD = false;
+        for (var v = 0; v < targets.length; v++) if (targets[v].sid === dsid) seenD = true;
+        if (!seenD && targets.length < 9) {
+          var langD = rowLang(dubs[d]) || prettyLang(dubs[d].lanName || dubs[d].langName || dubs[d].title || "");
+          targets.push({ sid: dsid, dp: String(dubs[d].detailPath || targets[0].dp || ""), lang: langD, main: false });
+          fire(targets[targets.length - 1], false);
+        }
+      }
+      log("dubs " + dubs.length + " (langs: " + dubs.map(function (x) { return prettyLang(x.lanName || x.langName || x.title || "") || "?"; }).join(",") + ") t=" + (Date.now() - t0) + "ms");
+      dubDone = true;
+    }).catch(function () { dubDone = true; });
+
+    // wait until every fired job settled (or the budget ran out)
+    var deadline = Date.now() + Math.max(1200, left());
+    while ((pending > 0 || !dubDone) && Date.now() < deadline) {
+      await new Promise(function (r) { setTimeout(r, 90); });
+    }
+    log("targets " + targets.length + " t=" + (Date.now() - t0) + "ms");
+    var got = collected;
 
     // assemble cards — legacy pack format, one per unique file, highest resolution first
     var seenUrl = {}, cards = [];
@@ -577,6 +595,8 @@ async function getStreamsInner(tmdbId, mediaType, seasonNum, episodeNum, extraTi
       var list = (hiF.length ? hiF : allF.filter(function (x) { return x.res >= MIN_RES; })).slice(0, 2);
       for (var w = 0; w < list.length; w++) rows.push({ t: tg, s: list[w] });
     }
+    var langCount = 0;
+    for (var lc = 0; lc < collected.length; lc++) if (collected[lc] && collected[lc].streams.length) langCount++;
     // config-page audio language preference — keep the picked language when present
     if (MB_LANG && MB_LANG !== "all") {
       var picked = rows.filter(function (x) { return (x.t.lang || "").toLowerCase() === MB_LANG; });
@@ -591,6 +611,7 @@ async function getStreamsInner(tmdbId, mediaType, seasonNum, episodeNum, extraTi
       // card: name = the file's real resolution (4K/1080/720) — the
       // m3u8 providers keep their always-1080 badge, MovieBox shows truth
       var lang = row.t.lang || "Original";
+      if (langCount > 1) lang = lang + " · +" + (langCount - 1) + " audio";
       var resLbl = row.s.res >= 2000 ? "4K" : String(row.s.res || "HD");
       var lines = [];
       if (isSeries) {
@@ -611,9 +632,9 @@ async function getStreamsInner(tmdbId, mediaType, seasonNum, episodeNum, extraTi
         provider: "moviebox",
         audio: 1,
         subs: false,
-        type: isSeries ? "tv" : "movie",
-        size: row.s.size || 0
+        type: isSeries ? "tv" : "movie"
       });
+      if (row.s.size) cards[cards.length - 1].size = fmtSize(row.s.size);
     }
     log("returning " + cards.length + " card(s) t=" + (Date.now() - t0) + "ms");
     if (cards.length) { cachePut(_cardCache, ck, cards); stSet("cards:" + ck, cards, CARD_TTL); }
