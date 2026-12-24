@@ -1,0 +1,8 @@
+{
+  "name": "falcon",
+  "version": "3.7.41",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  }
+}
