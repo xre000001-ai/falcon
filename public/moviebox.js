@@ -1,22 +1,28 @@
 /* Falcon — MovieBox source (on-device resolution for Nuvio)
- * Pipeline: TMDB title → web-front search (movieboxonline.org/.net BFF, no HMAC)
- *           → H5 file gateway (h5-api.aoneroom.com, Bearer + geo spoof)
- *           → subject/download (signed progressive MP4s) + subject/play fallback.
+ * Pipeline: TMDB title → .org web-front search → per-subject streams:
+ *   1) WEB play  (site player's own signed multi-resolution MP4s, header-free)
+ *   2) H5 play   (app gateway 1080p tran-audio MP4 — same file the app streams)
+ * ALL audio languages are included (main subject + every dub subject),
+ * unless MODE = "original" (MovieBox Original variant).
  * Pure JS — QuickJS-safe (fetch + JSON only). English throughout. */
 module.exports = { getStreams: getStreamsInner, warmup: warmup, onSettings: onSettings };
+
+var MODE = "all"; // "all" = every audio language | "original" = original audio only
 
 var TMDB_API_KEYS = ["1af06616dcbb28ff03088d87d63211f5", "439c478a771f35c05022f9feabcca01c"];
 var TMDB_BASE = "https://api.themoviedb.org/3";
 
-var WEB_SITES = ["https://movieboxonline.org"];
+var WEB_SITE = "https://movieboxonline.org";
 var H5_API = "https://h5-api.aoneroom.com";
-var H5_WEB = "https://fmoviesunblocked.net";
+var SPA_WEB = "https://fmoviesunblocked.net";
 var H5_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36";
 var WEB_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+var APP_UA = "com.community.oneroom/50020042 (Linux; U; Android 13; en_US; Redmi; Build/TQ2A.230405.003; Cronet/135.0.7012.3)";
 
 var _h5Token = null, _h5TokenTs = 0;
-var _searchCache = {}, _resCache = {}, _tmdbCache = {};
-var SEARCH_TTL = 6 * 3600 * 1000, RES_TTL = 60 * 60 * 1000, TMDB_TTL = 30 * 60 * 1000, TOKEN_TTL = 25 * 60 * 1000;
+var _searchCache = {}, _streamCache = {}, _cardCache = {}, _tmdbCache = {};
+var SEARCH_TTL = 6 * 3600 * 1000, STREAM_TTL = 60 * 60 * 1000, CARD_TTL = 60 * 60 * 1000, TMDB_TTL = 30 * 60 * 1000, TOKEN_TTL = 25 * 60 * 1000;
+var BUDGET_MS = 9500;
 var _settings = {};
 
 function stGet(k) { try { if (typeof localStorage !== "undefined" && localStorage && localStorage.getItem) { var v = localStorage.getItem("__fc_mb_" + k); if (v) { var o = JSON.parse(v); if (o && o.v && (!o.exp || Date.now() < o.exp)) return o.v; } } } catch (eS) {} return null; }
@@ -49,17 +55,24 @@ function fmtSize(n) {
   if (b >= 1048576) return Math.round(b / 1048576) + "MB";
   return Math.round(b / 1024) + "KB";
 }
+function prettyLang(raw) {
+  var s = String(raw || "").replace(/\s*dub\b/i, "").replace(/\s*audio\b/i, "").trim();
+  if (!s) return "";
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
 
-// ── TMDB title resolve (tt → numeric handled upstream; here tmdb id or tt passthrough) ──
+// ── TMDB title resolve ──
 async function getTMDB(tmdbId, mediaType) {
   var ck = mediaType + "|" + tmdbId;
   var hit = cacheGet(_tmdbCache, ck, TMDB_TTL);
   if (hit) return hit;
+  var _sT = stGet("tmdb:" + ck);
+  if (_sT) { cachePut(_tmdbCache, ck, _sT); return _sT; }
   var endpoint = mediaType === "tv" ? "tv" : "movie";
   var num = String(tmdbId);
   if (!/^\d+$/.test(num)) {
     try {
-      var fd = await withTimeout(fetch(TMDB_BASE + "/find/" + num + "?external_source=imdb_id&api_key=" + TMDB_API_KEYS[0]), 7000).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; });
+      var fd = await withTimeout(fetch(TMDB_BASE + "/find/" + num + "?external_source=imdb_id&api_key=" + TMDB_API_KEYS[0]), 6000).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; });
       var f0 = endpoint === "tv" ? ((fd && fd.tv_results || [])[0]) : ((fd && fd.movie_results || [])[0]);
       if (!f0) f0 = (((fd && fd.movie_results) || []).concat((fd && fd.tv_results) || []))[0];
       if (f0 && f0.id) num = String(f0.id);
@@ -68,7 +81,7 @@ async function getTMDB(tmdbId, mediaType) {
   var data = null;
   for (var i = 0; i < TMDB_API_KEYS.length && !data; i++) {
     try {
-      var r = await withTimeout(fetch(TMDB_BASE + "/" + endpoint + "/" + num + "?api_key=" + TMDB_API_KEYS[i]), 7000);
+      var r = await withTimeout(fetch(TMDB_BASE + "/" + endpoint + "/" + num + "?api_key=" + TMDB_API_KEYS[i]), 6000);
       if (!r.ok) continue;
       data = await r.json();
     } catch (eK) {}
@@ -76,45 +89,30 @@ async function getTMDB(tmdbId, mediaType) {
   var title = data ? (endpoint === "tv" ? data.name : data.title) : null;
   var rd = data ? (endpoint === "tv" ? data.first_air_date : data.release_date) : null;
   var out = { title: title || null, year: rd ? parseInt(String(rd).split("-")[0], 10) : null, num: num };
-  if (title) cachePut(_tmdbCache, ck, out);
+  if (title) { cachePut(_tmdbCache, ck, out); stSet("tmdb:" + ck, out, TMDB_TTL); }
   return out;
 }
 
-// ── web-front BFF: JWT + search (subjectIds are shared across fronts and the H5 gateway) ──
-async function frontJwt(site) {
-  var ck = "jwt|" + site;
-  var hit = cacheGet(_resCache, ck, 5 * 3600 * 1000);
+// ── .org web-front: JWT + search ──
+async function frontJwt() {
+  var ck = "jwt";
+  var hit = cacheGet(_streamCache, ck, 5 * 3600 * 1000);
   if (hit) return hit;
-  var _s = stGet(ck);
-  if (_s) { cachePut(_resCache, ck, _s); return _s; }
-  var r = await withTimeout(fetch(site + "/wefeed-h5api-bff/subject/search-suggest", {
+  var _sJ = stGet(ck);
+  if (_sJ) { cachePut(_streamCache, ck, _sJ); return _sJ; }
+  var r = await withTimeout(fetch(WEB_SITE + "/wefeed-h5api-bff/subject/search-suggest", {
     method: "POST",
-    headers: { "Content-Type": "application/json", "User-Agent": WEB_UA, "Origin": site, "Referer": site + "/" },
+    headers: { "Content-Type": "application/json", "User-Agent": WEB_UA, "Origin": WEB_SITE, "Referer": WEB_SITE + "/" },
     body: JSON.stringify({ keyword: "a", perPage: 1 })
-  }), 8000);
+  }), 6000);
   var xu = "";
   try { xu = r.headers.get("x-user") || ""; } catch (eH) {}
   var tok = "";
   try { tok = (JSON.parse(xu) || {}).token || ""; } catch (eJ) {}
-  if (!tok) throw new Error("front-jwt: none (" + site + ")");
-  cachePut(_resCache, ck, tok);
+  if (!tok) throw new Error("front-jwt: none");
+  cachePut(_streamCache, ck, tok);
   stSet(ck, tok, 5 * 3600 * 1000);
   return tok;
-}
-
-async function frontSearch(site, title, stype) {
-  var jwt = await frontJwt(site);
-  var r = await withTimeout(fetch(site + "/wefeed-h5api-bff/subject/search", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json", "User-Agent": WEB_UA, "Origin": site, "Referer": site + "/",
-      "Authorization": "Bearer " + jwt, "X-Request-Lang": "en", "X-Source": "h5"
-    },
-    body: JSON.stringify({ keyword: title, page: 1, perPage: 20, subjectType: stype, tabId: "All" })
-  }), 9000);
-  var j = null;
-  try { j = await r.json(); } catch (eP) {}
-  return ((j && j.data && j.data.items) || []);
 }
 
 async function searchSubjects(title, stype) {
@@ -123,15 +121,23 @@ async function searchSubjects(title, stype) {
   if (hit) return hit;
   var _sS = stGet(ck);
   if (_sS && _sS.length) { cachePut(_searchCache, ck, _sS); return _sS; }
-  var out = [];
-  for (var i = 0; i < WEB_SITES.length && !out.length; i++) {
-    try { out = await frontSearch(WEB_SITES[i], title, stype); } catch (eW) {}
-  }
+  var jwt = await frontJwt();
+  var r = await withTimeout(fetch(WEB_SITE + "/wefeed-h5api-bff/subject/search", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json", "User-Agent": WEB_UA, "Origin": WEB_SITE, "Referer": WEB_SITE + "/",
+      "Authorization": "Bearer " + jwt, "X-Request-Lang": "en", "X-Source": "h5"
+    },
+    body: JSON.stringify({ keyword: title, page: 1, perPage: 20, subjectType: stype, tabId: "All" })
+  }), 7000);
+  var j = null;
+  try { j = await r.json(); } catch (eP) {}
+  var out = ((j && j.data && j.data.items) || []);
   if (out.length) { cachePut(_searchCache, ck, out); stSet(ck, out, SEARCH_TTL); }
   return out;
 }
 
-function matchSubjects(items, title, year, stype, season) {
+function matchSubjects(items, title, year, season) {
   var want = cleanTitle(title).toLowerCase();
   var wantSe = want + " s" + season;
   var art = /^(the|a|an)\s+/;
@@ -145,14 +151,12 @@ function matchSubjects(items, title, year, stype, season) {
     var st = cleanTitle(raw).toLowerCase();
     var stArt = st.replace(art, "");
     var ok = st === want || st === wantSe || st === wantArt || stArt === wantArt ||
-             (season && st === want + " s" + pad2(season));
+             (season && (st === want + " s" + pad2(season) || st === want + " season " + season));
     if (ok) exact.push(it);
   }
   if (!exact.length) {
     for (var k = 0; k < items.length; k++) {
-      var it2 = items[k];
-      var st2 = cleanTitle(String(it2.title || "")).toLowerCase();
-      if (st2 === want && it2.subjectId) exact.push(it2);
+      if (cleanTitle(String(items[k].title || "")).toLowerCase() === want && items[k].subjectId) exact.push(items[k]);
     }
   }
   var pool = exact;
@@ -166,17 +170,17 @@ function matchSubjects(items, title, year, stype, season) {
     else if (pool.length === 1) { /* single exact match with odd upload year: trust it */ }
     else pool = pool.slice(0, 2);
   }
-  return pool.slice(0, 4);
+  return pool.slice(0, 2);
 }
 
-// ── H5 file gateway ──
+// ── H5 app gateway: token + dubs + tran-audio play ──
 async function h5Token() {
   if (_h5Token && Date.now() - _h5TokenTs < TOKEN_TTL) return _h5Token;
   var _s = stGet("h5tok");
   if (_s) { _h5Token = _s; _h5TokenTs = Date.now(); return _s; }
   var r = await withTimeout(fetch(H5_API + "/wefeed-h5api-bff/app/get-latest-app-pkgs?app_name=moviebox", {
     headers: { "User-Agent": H5_UA }
-  }), 8000);
+  }), 6000);
   var xu = "";
   try { xu = r.headers.get("x-user") || ""; } catch (eH) {}
   var tok = "";
@@ -187,161 +191,199 @@ async function h5Token() {
   return tok;
 }
 
-function h5Headers(refererSpa) {
-  var xf = "103.241.224." + (1 + Math.floor(Math.random() * 254));
+function h5Headers(referer) {
   return {
     "Accept": "application/json",
     "User-Agent": H5_UA,
     "Authorization": "Bearer " + _h5Token,
     "X-Client-Info": '{"timezone":"Africa/Nairobi"}',
-    "X-Forwarded-For": xf,
-    "Referer": refererSpa || (H5_WEB + "/"),
-    "Origin": H5_WEB
+    "X-Forwarded-For": "103.241.224." + (1 + Math.floor(Math.random() * 254)),
+    "Referer": referer || (SPA_WEB + "/"),
+    "Origin": SPA_WEB
   };
 }
 
-async function h5Files(sid, dp, isSeries, se, ep) {
-  var ck = "res|" + sid + "|" + (isSeries ? se + "x" + ep : "m");
-  var hit = cacheGet(_resCache, ck, RES_TTL);
-  if (hit) return hit;
-  var _sR = stGet(ck);
-  if (_sR && _sR.length) { cachePut(_resCache, ck, _sR); return _sR; }
-  await h5Token();
-  var kind = isSeries ? "tv" : "movies";
-  var ref = H5_WEB + "/spa/videoPlayPage/" + kind + "/" + dp + "?id=" + sid + "&type=/" + (isSeries ? "tv" : "movie") + "/detail";
-  var sep = isSeries ? ("&se=" + encodeURIComponent(se) + "&ep=" + encodeURIComponent(ep)) : "";
-  var H = h5Headers(ref);
-  var best = {};   // filename → {res, url, size, codec}
-  // 1) downloads (signed progressive MP4s)
-  try {
-    var rd = await withTimeout(fetch(H5_API + "/wefeed-h5api-bff/subject/download?subjectId=" + encodeURIComponent(sid) + "&detailPath=" + encodeURIComponent(dp) + sep, { headers: H }), 9000);
-    var jd = null;
-    try { jd = await rd.json(); } catch (eP1) {}
-    var dls = (jd && jd.data && jd.data.downloads) || [];
-    for (var i = 0; i < dls.length; i++) {
-      var u = String(dls[i].url || "");
-      if (!u || u.indexOf("http") !== 0) continue;
-      var rr = parseInt(String(dls[i].resolution || dls[i].resolutions || ""), 10) || 0;
-      var fn = u.split("?")[0].split("/").pop();
-      if (!best[fn] || rr > best[fn].res) best[fn] = { res: rr, url: u, size: parseInt(String(dls[i].size || ""), 10) || 0, codec: String(dls[i].codecName || dls[i].codec || "") };
-    }
-  } catch (eD) { log("download-err: " + eD.message); }
-  // 2) play fallback (1080p progressive the web player itself streams)
-  if (!Object.keys(best).length) {
-    try {
-      var rp = await withTimeout(fetch(H5_API + "/wefeed-h5api-bff/subject/play?subjectId=" + encodeURIComponent(sid) + "&detailPath=" + encodeURIComponent(dp) + sep, { headers: H }), 9000);
-      var jp = null;
-      try { jp = await rp.json(); } catch (eP2) {}
-      var sts = (jp && jp.data && jp.data.streams) || [];
-      for (var k = 0; k < sts.length; k++) {
-        var u2 = String(sts[k].url || "");
-        if (!u2 || u2.indexOf("http") !== 0 || sts[k].vipLocked) continue;
-        var rr2 = parseInt(String(sts[k].resolutions || sts[k].resolution || ""), 10) || 0;
-        var fn2 = u2.split("?")[0].split("/").pop();
-        if (!best[fn2] || rr2 > best[fn2].res) best[fn2] = { res: rr2, url: u2, size: parseInt(String(sts[k].size || ""), 10) || 0, codec: String(sts[k].codecName || sts[k].codec || "") };
-      }
-    } catch (ePl) { log("play-err: " + ePl.message); }
-  }
-  var out = [];
-  for (var f in best) if (best[f].url) out.push(best[f]);
-  out.sort(function (a, b) { return b.res - a.res; });
-  if (out.length) { cachePut(_resCache, ck, out); stSet(ck, out, RES_TTL); }
-  return out;
-}
-
-// ── dubs (multi-audio subjects, same title other languages) ──
 async function h5Dubs(sid) {
   try {
     await h5Token();
     var r = await withTimeout(fetch(H5_API + "/wefeed-h5api-bff/subject/get?subjectId=" + encodeURIComponent(sid) + "&update=0&status=0", {
       headers: h5Headers()
-    }), 8000);
+    }), 6000);
     var j = null;
     try { j = await r.json(); } catch (eP) {}
-    return ((j && j.data && j.data.dubs) || []).filter(function (x) { return x && x.subjectId; });
+    return ((j && j.data && j.data.dubs) || []).filter(function (x) { return x && x.subjectId; }).slice(0, 4);
   } catch (eDb) { return []; }
 }
 
-function prettyLang(raw) {
-  var s = String(raw || "").replace(/\s*dub\b/i, "").replace(/\s*Audio\b/i, "").trim();
-  if (!s) return "Original";
-  return s.charAt(0).toUpperCase() + s.slice(1);
+// web play — the site player's own signed multi-resolution MP4s (header-free URLs)
+async function webPlay(sid, dp, se, ep) {
+  var ck = "wp|" + sid + "|" + se + "|" + ep;
+  var hit = cacheGet(_streamCache, ck, STREAM_TTL);
+  if (hit) return hit;
+  var page = WEB_SITE + "/videoPlayPage/" + dp;
+  var sep = se ? ("&se=" + encodeURIComponent(se) + "&ep=" + encodeURIComponent(ep)) : "";
+  try {
+    await withTimeout(fetch(page, { headers: { "User-Agent": WEB_UA, "Accept": "text/html" } }), 5000).catch(function () {});
+    var r = await withTimeout(fetch(WEB_SITE + "/wefeed-h5api-bff/subject/play?subjectId=" + encodeURIComponent(sid) + sep + "&detailPath=" + encodeURIComponent(dp), {
+      headers: {
+        "Accept": "application/json", "User-Agent": WEB_UA, "Origin": WEB_SITE,
+        "Referer": page, "X-Source": "", "X-Client-Info": '{"timezone":"Asia/Dhaka"}', "X-Request-Lang": "en"
+      }
+    }), 6000);
+    var j = null;
+    try { j = await r.json(); } catch (eP) {}
+    var d = (j && j.data) || {};
+    var out = [];
+    var sts = d.streams || [];
+    for (var i = 0; i < sts.length; i++) {
+      var s = sts[i];
+      var u = String(s.url || "");
+      if (!u || u.indexOf("http") !== 0 || u.toLowerCase().indexOf(".mp4") < 0 || s.vipLocked) continue;
+      var rr = parseInt(String(s.resolutions), 10) || 0;
+      if (!rr) { var mm = String(s.resolutions || "").match(/\d{3,4}/); rr = mm ? parseInt(mm[0], 10) : 0; }
+      out.push({ res: rr, url: u, size: parseInt(String(s.size || ""), 10) || 0, codec: String(s.codecName || ""), src: "web" });
+    }
+    out.sort(function (a, b) { return b.res - a.res; });
+    if (out.length) { cachePut(_streamCache, ck, out); stSet(ck, out, STREAM_TTL); }
+    return out;
+  } catch (eW) { log("web-play err " + sid + ": " + eW.message); return []; }
+}
+
+// h5 play — the app gateway's own streaming MP4s (1080p tran-audio family)
+async function h5Play(sid, dp, se, ep) {
+  var ck = "hp|" + sid + "|" + se + "|" + ep;
+  var hit = cacheGet(_streamCache, ck, STREAM_TTL);
+  if (hit) return hit;
+  try {
+    await h5Token();
+    var kind = se ? "tv" : "movies";
+    var ref = SPA_WEB + "/spa/videoPlayPage/" + kind + "/" + dp + "?id=" + sid + "&type=/" + (se ? "tv" : "movie") + "/detail";
+    var sep = se ? ("&se=" + encodeURIComponent(se) + "&ep=" + encodeURIComponent(ep)) : "";
+    var r = await withTimeout(fetch(H5_API + "/wefeed-h5api-bff/subject/play?subjectId=" + encodeURIComponent(sid) + "&detailPath=" + encodeURIComponent(dp) + sep, {
+      headers: h5Headers(ref)
+    }), 6000);
+    var j = null;
+    try { j = await r.json(); } catch (eP) {}
+    var d = (j && j.data) || {};
+    var out = [];
+    var sts = d.streams || [];
+    for (var i = 0; i < sts.length; i++) {
+      var s = sts[i];
+      var u = String(s.url || "");
+      if (!u || u.indexOf("http") !== 0 || s.vipLocked) continue;
+      var rr = parseInt(String(s.resolutions || s.resolution || ""), 10) || 0;
+      out.push({ res: rr, url: u, size: parseInt(String(s.size || ""), 10) || 0, codec: String(s.codecName || s.codec || ""), src: "app" });
+    }
+    out.sort(function (a, b) { return b.res - a.res; });
+    if (out.length) { cachePut(_streamCache, ck, out); stSet(ck, out, STREAM_TTL); }
+    return out;
+  } catch (eH) { log("h5-play err " + sid + ": " + eH.message); return []; }
+}
+
+function streamHeaders(src) {
+  // CDN referer gate whitelists the platform's own web fronts
+  return { "Referer": WEB_SITE + "/", "Origin": WEB_SITE, "User-Agent": src === "app" ? APP_UA : WEB_UA };
 }
 
 async function warmup() {
   var t0 = Date.now();
-  try { await withTimeout(h5Token(), 6000); } catch (eW) {}
-  try {
-    var j = await frontJwt(WEB_SITES[0]);
-    log("warm OK t=" + (Date.now() - t0) + "ms (jwt " + (j ? "ok" : "none") + ")");
-  } catch (eW2) { log("warm-soft-fail: " + eW2.message); }
+  var jobs = [h5Token().catch(function () { return null; }), frontJwt().catch(function () { return null; })];
+  await Promise.race([Promise.all(jobs), new Promise(function (r) { setTimeout(r, 6000); })]);
+  log("warm done t=" + (Date.now() - t0) + "ms");
 }
 
 async function getStreamsInner(tmdbId, mediaType, seasonNum, episodeNum) {
   var t0 = Date.now();
+  var left = function () { return BUDGET_MS - (Date.now() - t0); };
   var wantS = parseInt(seasonNum, 10) || 1, wantE = parseInt(episodeNum, 10) || 1;
   var isSeries = mediaType === "tv";
-  var ck = mediaType + "|" + tmdbId + "|" + wantS + "|" + wantE;
+  var seKey = isSeries ? wantS + "x" + wantE : "m";
+  var ck = mediaType + "|" + tmdbId + "|" + seKey + "|" + MODE;
   try {
-    var cached = cacheGet(_resCache, "str|" + ck, RES_TTL);
+    var cached = cacheGet(_cardCache, ck, CARD_TTL);
     if (cached) { log("cache hit " + ck); return cached; }
-    var info = await getTMDB(tmdbId, mediaType);
-    if (!info.title) { log("TMDB title missing"); return []; }
-    log('TMDB "' + info.title + '" (' + (info.year || "?") + ") t=" + (Date.now() - t0) + "ms");
-    var stype = isSeries ? 2 : 1;
-    var items = await searchSubjects(info.title, stype);
-    var matches = matchSubjects(items, info.title, info.year, stype, isSeries ? wantS : null);
-    if (!matches.length) { log('no match for "' + info.title + '"'); return []; }
-    log("candidates " + matches.length + " t=" + (Date.now() - t0) + "ms");
+    var _sC = stGet("cards:" + ck);
+    if (_sC && _sC.length) { cachePut(_cardCache, ck, _sC); return _sC; }
 
-    var cards = [];
-    for (var m = 0; m < matches.length && cards.length < 8; m++) {
-      var it = matches[m];
-      var sid = String(it.subjectId), dp = String(it.detailPath || "");
-      if (!sid || !dp) continue;
-      var label = prettyLang(it.lanName || it.langName || (it.corner || "").replace(/\[|\]/g, ""));
-      var pairs = [{ sid: sid, label: label }];
-      if (m === 0) {
-        try {
-          var dubs = await h5Dubs(sid);
-          for (var d = 0; d < dubs.length && pairs.length < 5; d++) {
-            var dsid = String(dubs[d].subjectId);
-            if (dsid === sid) continue;
-            var seen = false;
-            for (var p = 0; p < pairs.length; p++) if (pairs[p].sid === dsid) seen = true;
-            if (!seen) pairs.push({ sid: dsid, label: prettyLang(dubs[d].lanName || dubs[d].langName || ""), dp: String(dubs[d].detailPath || "") });
-          }
-        } catch (eDu) {}
-      }
-      for (var q = 0; q < pairs.length; q++) {
-        var P = pairs[q];
-        var dpUse = P.dp || dp;
-        try {
-          var files = await h5Files(P.sid, dpUse, isSeries, wantS, wantE);
-          for (var f = 0; f < files.length && cards.length < 8; f++) {
-            var fl = files[f];
-            var qz = fl.res ? (fl.res >= 2000 ? "4K" : fl.res + "p") : "";
-            var badge = "◫ " + (fl.res >= 1000 ? "1080" : (fl.res || "")) + " ◫";
-            var line2 = isSeries ? "⬡ S" + pad2(wantS) + "E" + pad2(wantE) : "⬡ Movie";
-            var card = {
-              name: badge,
-              title: "⧉ " + cleanTitle(it.title || info.title).slice(0, 56) + (P.label !== "Original" ? " [" + P.label + "]" : "") + "\n" + line2,
-              description: [qz, fl.size ? fmtSize(fl.size) : "", fl.codec ? fl.codec.toUpperCase() : "", P.label !== "Original" ? P.label + " audio" : ""].filter(Boolean).join(" · "),
-              quality: qz || "HD",
-              url: fl.url,
-              headers: {},
-              provider: "moviebox",
-              type: isSeries ? "tv" : "movie",
-              size: fl.size || 0
-            };
-            cards.push(card);
-          }
-        } catch (eF) { log("files-err " + P.sid + ": " + eF.message); }
-        if (cards.length) break;   // first candidate with files is enough (dubs merged above)
+    var info = await withTimeout(getTMDB(tmdbId, mediaType), Math.min(6500, left()));
+    if (!info || !info.title) { log("TMDB title missing"); return []; }
+    log('TMDB "' + info.title + '" (' + (info.year || "?") + ") t=" + (Date.now() - t0) + "ms");
+
+    var stype = isSeries ? 2 : 1;
+    var items = await withTimeout(searchSubjects(info.title, stype), Math.min(7000, left()));
+    var mains = matchSubjects(items, info.title, info.year, isSeries ? wantS : null);
+    if (!mains.length) { log('no match for "' + info.title + '"'); return []; }
+    log("subjects " + mains.length + " t=" + (Date.now() - t0) + "ms");
+
+    // build the subject list: mains + ALL dub subjects (MODE=all only)
+    var targets = [];
+    for (var m = 0; m < mains.length; m++) targets.push({ sid: String(mains[m].subjectId), dp: String(mains[m].detailPath || ""), lang: prettyLang(mains[m].lanName || mains[m].langName || (mains[m].corner || "").replace(/\[|\]/g, "")) || "", main: true });
+    if (MODE === "all") {
+      var dubLists = await Promise.all(targets.slice(0, 2).map(function (t) { return withTimeout(h5Dubs(t.sid), Math.min(6000, left())).catch(function () { return []; }); }));
+      for (var d1 = 0; d1 < dubLists.length; d1++) {
+        for (var d2 = 0; d2 < dubLists[d1].length; d2++) {
+          var db = dubLists[d1][d2];
+          var dsid = String(db.subjectId);
+          var seen = false;
+          for (var v = 0; v < targets.length; v++) if (targets[v].sid === dsid) seen = true;
+          if (!seen && targets.length < 5) targets.push({ sid: dsid, dp: String(db.detailPath || targets[d1].dp || ""), lang: prettyLang(db.lanName || db.langName || ""), main: false });
+        }
       }
     }
+    log("targets " + targets.length + " (incl dubs) t=" + (Date.now() - t0) + "ms");
+
+    // parallel: web-play for every subject + h5-play for mains
+    var jobs = targets.map(function (t) {
+      var jp = t.main ? h5Play(t.sid, t.dp, isSeries ? wantS : 0, isSeries ? wantE : 0).catch(function () { return []; }) : Promise.resolve([]);
+      return Promise.all([webPlay(t.sid, t.dp, isSeries ? wantS : 0, isSeries ? wantE : 0).catch(function () { return []; }), jp]).then(function (rr) {
+        return { t: t, streams: rr[0].concat(rr[1]) };
+      });
+    });
+    var got = await Promise.race([Promise.all(jobs), new Promise(function (r) { setTimeout(function () { r([]); }, Math.max(1200, left())); })]);
+    if (!got.length) { // race timeout — take whatever resolved (all-or-nothing is fine: jobs never reject)
+      got = [];
+      log("stream race timeout at t=" + (Date.now() - t0) + "ms");
+    }
+
+    // assemble cards — one per unique file, highest resolution first
+    var seenUrl = {}, cards = [];
+    var rows = [];
+    for (var g = 0; g < got.length; g++) {
+      var tg = got[g].t, sts2 = got[g].streams;
+      if (!sts2.length) continue;
+      var best = {};   // per subject: keep top 3 resolutions
+      for (var q = 0; q < sts2.length; q++) {
+        var s3 = sts2[q];
+        var base = s3.url.split("?")[0];
+        if (!best[base] || best[base].res < s3.res) best[base] = s3;
+      }
+      var list = Object.keys(best).map(function (k) { return best[k]; }).sort(function (a, b) { return b.res - a.res; }).slice(0, 3);
+      for (var w = 0; w < list.length; w++) rows.push({ t: tg, s: list[w] });
+    }
+    rows.sort(function (a, b) { return b.s.res - a.s.res; });
+    for (var rI = 0; rI < rows.length && cards.length < 12; rI++) {
+      var row = rows[rI];
+      var base2 = row.s.url.split("?")[0];
+      if (seenUrl[base2]) continue;
+      seenUrl[base2] = true;
+      var qz = row.s.res ? (row.s.res >= 2000 ? "4K" : row.s.res + "p") : "HD";
+      var badge = "\u25eb " + (row.s.res >= 1000 ? "1080" : (row.s.res || "HD")) + " \u25eb";
+      var line2 = isSeries ? "\u2b21 S" + pad2(wantS) + "E" + pad2(wantE) : "\u2b21 Movie";
+      var tag = row.t.lang && row.t.lang !== "Original" ? " [" + row.t.lang + "]" : "";
+      cards.push({
+        name: badge,
+        title: "\u29c9 " + cleanTitle(info.title).slice(0, 56) + tag + "\n" + line2,
+        description: [qz, row.s.size ? fmtSize(row.s.size) : "", row.s.codec ? row.s.codec.toUpperCase() : "", row.t.lang ? row.t.lang + " audio" : ""].filter(Boolean).join(" \u00b7 "),
+        quality: qz,
+        url: row.s.url,
+        headers: streamHeaders(row.s.src),
+        provider: "moviebox",
+        type: isSeries ? "tv" : "movie",
+        size: row.s.size || 0
+      });
+    }
     log("returning " + cards.length + " card(s) t=" + (Date.now() - t0) + "ms");
-    if (cards.length) { cachePut(_resCache, "str|" + ck, cards); stSet("str|" + ck, cards, RES_TTL); }
+    if (cards.length) { cachePut(_cardCache, ck, cards); stSet("cards:" + ck, cards, CARD_TTL); }
     return cards;
   } catch (eTop) {
     log("error: " + (eTop && eTop.message) + " (" + (Date.now() - t0) + "ms)");
