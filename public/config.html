@@ -156,8 +156,9 @@ h1 .g{color:var(--acc)}
     { id:"netflix", name:"Netflix",     sub:"Movies & series",              chipQ:"4K·HD", chipA:"Multi-Audio", chipS:"Subs" },
     { id:"hotstar", name:"Disney+",     sub:"Hotstar feed · Disney+ studio",chipQ:"4K·HD", chipA:"Multi-Audio", chipS:"Subs" },
     { id:"prime",   name:"Prime Video", sub:"Movies & series",              chipQ:"4K·HD", chipA:"Multi-Audio", chipS:"Subs" },
-    { id:"moviebox", name:"MovieBox",     sub:"Movies & series",              chipQ:"1080p",  chipA:"Multi-Audio", chipS:"MP4" },
+    { id:"moviebox", name:"MovieBox",     sub:"Movies & series · MP4",        chipQ:"4K·1080", chipA:"Multi-Audio", chipS:"MP4" },
   ];
+  var on = { netflix:true, hotstar:true, prime:true, moviebox:true };
   var kind = "movie";
   var rows = document.getElementById("srcRows");
   SOURCES.forEach(function(s){
@@ -177,11 +178,35 @@ h1 .g{color:var(--acc)}
     });
     rows.appendChild(d);
   });
+  // MovieBox audio language selection — swaps the manifest variant the install link points at
+  var MB_LANGS = [["all","All audio"],["hi","Hindi"],["en","English"],["ta","Tamil"],["te","Telugu"],["bn","Bangla"]];
+  var mbLang = "all";
+  var mbRow = document.createElement("div");
+  mbRow.className = "src";
+  mbRow.style.cursor = "default";
+  mbRow.innerHTML = '<img class="srclg" src="' + LOGOS.moviebox + '" alt="">' +
+    '<div class="s-body"><div class="s-name">MovieBox audio</div><div class="s-sub">Audio language for the MovieBox source</div>' +
+    '<div class="chips">' + MB_LANGS.map(function (L) {
+      return '<button class="chip mb-lang" data-l="' + L[0] + '" style="cursor:pointer;border:none;font:inherit;color:inherit">' + L[1] + '</button>';
+    }).join(" ") + '</div></div>';
+  rows.appendChild(mbRow);
+  function mbStyle() {
+    mbRow.querySelectorAll(".mb-lang").forEach(function (b) {
+      var act = b.dataset.l === mbLang;
+      b.style.opacity = act ? "1" : "0.5";
+      b.style.outline = act ? "1px solid #7fd4ff" : "none";
+    });
+  }
+  mbRow.querySelectorAll(".mb-lang").forEach(function (b) {
+    b.addEventListener("click", function () { mbLang = b.dataset.l; mbStyle(); build(); });
+  });
+  mbStyle();
   function sel(){ return SOURCES.filter(function(s){ return on[s.id]; }).map(function(s){ return s.id; }); }
   function build(){
     var a = sel();
-    var u = a.length === SOURCES.length ? o + "/plugin/v3/manifest.json" : o + "/plugin/v3/manifest.json?sources=" + a.join(",");
-    if (!a.length) u = o + "/plugin/v3/manifest.json?sources=none";
+    var base = mbLang === "all" ? o + "/plugin/v3/manifest.json" : o + "/plugin/v3/manifest.mb-" + mbLang + ".json";
+    var u = a.length === SOURCES.length ? base : base + "?sources=" + a.join(",");
+    if (!a.length) u = base + "?sources=none";
     document.getElementById("murl").value = u;
   }
   build();

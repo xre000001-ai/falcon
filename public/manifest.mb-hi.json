@@ -1,0 +1,92 @@
+{
+  "name": "Falcon",
+  "version": "1.0.0",
+  "description": "Multi-source movies & series — multi-audio, subtitles, on-device resolution.",
+  "author": "Falcon",
+  "scrapers": [
+    {
+      "id": "netflix",
+      "name": "Netflix",
+      "description": "Movies & series · multi-audio · subtitles",
+      "version": "1.0.0",
+      "filename": "providers/netflix.js",
+      "supportedTypes": [
+        "movie",
+        "tv"
+      ],
+      "contentLanguage": [
+        "en",
+        "hi"
+      ],
+      "formats": [
+        "m3u8"
+      ],
+      "logo": "https://www.google.com/s2/favicons?domain=netflix.com&sz=128",
+      "settings": true
+    },
+    {
+      "id": "hotstar",
+      "name": "Disney+",
+      "description": "Disney+ / Hotstar source — multi-audio, subtitles.",
+      "version": "1.0.0",
+      "filename": "providers/hotstar.js",
+      "supportedTypes": [
+        "movie",
+        "tv"
+      ],
+      "contentLanguage": [
+        "hi",
+        "en",
+        "ta",
+        "te"
+      ],
+      "formats": [
+        "m3u8"
+      ],
+      "logo": "https://www.google.com/s2/favicons?domain=hotstar.com&sz=128",
+      "settings": true
+    },
+    {
+      "id": "prime",
+      "name": "Prime Video",
+      "description": "Movies & series · multi-audio · subtitles",
+      "version": "1.0.0",
+      "filename": "providers/prime.js",
+      "supportedTypes": [
+        "movie",
+        "tv"
+      ],
+      "contentLanguage": [
+        "hi",
+        "en",
+        "ta",
+        "te"
+      ],
+      "formats": [
+        "m3u8"
+      ],
+      "logo": "https://www.google.com/s2/favicons?domain=primevideo.com&sz=128",
+      "settings": true
+    },
+    {
+      "id": "moviebox",
+      "name": "MovieBox",
+      "description": "Movies & series · progressive MP4 · multi-audio",
+      "version": "1.0.4",
+      "filename": "providers/moviebox-hi.js",
+      "supportedTypes": [
+        "movie",
+        "tv"
+      ],
+      "contentLanguage": [
+        "en",
+        "hi"
+      ],
+      "formats": [
+        "mp4"
+      ],
+      "logo": "https://www.google.com/s2/favicons?domain=movieboxonline.org&sz=128",
+      "settings": true
+    }
+  ]
+}

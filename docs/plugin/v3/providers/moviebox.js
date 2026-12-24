@@ -18,7 +18,8 @@ var H5_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gec
 var WEB_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 var APP_UA = "com.community.oneroom/50020042 (Linux; U; Android 13; en_US; Redmi; Build/TQ2A.230405.003; Cronet/135.0.7012.3)";
 
-var MIN_RES = 720;                 // drop everything below 720p (fast + clean)
+var MIN_RES = 720;                 // sub-720p never shown (fast + clean)
+var MB_LANG = "all";               // config-page audio language: "all" | hi | en | ta | te | bn
 var _h5Token = null, _h5TokenTs = 0;
 var _searchCache = {}, _streamCache = {}, _cardCache = {}, _tmdbCache = {};
 var SEARCH_TTL = 6 * 3600 * 1000, STREAM_TTL = 60 * 60 * 1000, CARD_TTL = 60 * 60 * 1000, TMDB_TTL = 30 * 60 * 1000, TOKEN_TTL = 25 * 60 * 1000;
@@ -217,6 +218,26 @@ async function mbToken() {
     } catch (eB) {}
   }
   throw new Error("mobile-auth: none");
+}
+async function mobileDubs(sid) {
+  try {
+    var tok = await mbToken();
+    var path = "/wefeed-mobile-bff/subject-api/get";
+    var q = { status: "0", subjectId: String(sid), update: "0" };
+    var hosts = _mbHost ? [_mbHost].concat(MB_HOSTS) : MB_HOSTS;
+    for (var i = 0; i < hosts.length && i < 2; i++) {
+      try {
+        var r = await withTimeout(fetch("https://" + hosts[i] + path + "?subjectId=" + encodeURIComponent(sid) + "&update=0&status=0", {
+          headers: mbHeaders("GET", path, q, null, tok)
+        }), 6000);
+        if (r.status !== 200) continue;
+        var j = null;
+        try { j = await r.json(); } catch (eP) {}
+        return (((j && j.data) || {}).dubs || []).filter(function (x) { return x && x.subjectId; }).slice(0, 4);
+      } catch (eH) {}
+    }
+  } catch (eT) {}
+  return [];
 }
 async function mobileSearch(title, stype) {
   var tok = await mbToken();
@@ -451,9 +472,9 @@ async function h5Play(sid, dp, se, ep) {
   } catch (eH) { log("h5-play err " + sid + ": " + eH.message); return []; }
 }
 
-function streamHeaders(src) {
-  // CDN referer gate whitelists the platform's own web fronts
-  return { "Referer": WEB_SITE + "/", "Origin": WEB_SITE, "User-Agent": src === "app" ? APP_UA : WEB_UA };
+function streamHeaders() {
+  // CDN gate whitelists the platform's own fronts and expects the app client
+  return { "Referer": WEB_SITE + "/", "Origin": WEB_SITE, "User-Agent": APP_UA };
 }
 
 async function warmup() {
@@ -499,6 +520,17 @@ async function getStreamsInner(tmdbId, mediaType, seasonNum, episodeNum) {
     // separate rows ("Money Heist [English] S1-S5") — rowLang() labels them
     var targets = [];
     for (var m = 0; m < mains.length; m++) targets.push({ sid: String(mains[m].subjectId), dp: String(mains[m].detailPath || ""), lang: rowLang(mains[m]), main: true });
+    // full audio: the app API lists every dub of the title (residential IPs)
+    var dubLists = await Promise.all(targets.slice(0, 1).map(function (t) { return withTimeout(mobileDubs(t.sid), Math.min(6500, left())).catch(function () { return []; }); }));
+    for (var d1 = 0; d1 < dubLists.length; d1++) {
+      for (var d2 = 0; d2 < dubLists[d1].length; d2++) {
+        var db = dubLists[d1][d2];
+        var dsid = String(db.subjectId);
+        var seenD = false;
+        for (var v2 = 0; v2 < targets.length; v2++) if (targets[v2].sid === dsid) seenD = true;
+        if (!seenD && targets.length < 6) targets.push({ sid: dsid, dp: targets[d1].dp, lang: prettyLang(db.lanName || db.langName || db.title || ""), main: false });
+      }
+    }
     log("targets " + targets.length + " (langs: " + targets.map(function (t) { return t.lang || "orig"; }).join(",") + ") t=" + (Date.now() - t0) + "ms");
 
     // parallel: web-play for every subject + h5-play for mains
@@ -527,8 +559,16 @@ async function getStreamsInner(tmdbId, mediaType, seasonNum, episodeNum) {
         var base = s3.url.split("?")[0];
         if (!best[base] || best[base].res < s3.res) best[base] = s3;
       }
-      var list = Object.keys(best).map(function (k) { return best[k]; }).sort(function (a, b) { return b.res - a.res; }).slice(0, 2);
+      var allF = Object.keys(best).map(function (k) { return best[k]; }).sort(function (a, b) { return b.res - a.res; });
+      // policy: only 4K/1080 cards; 720p is a fallback for subjects with no 1080p+ file
+      var hiF = allF.filter(function (x) { return x.res >= 1080; });
+      var list = (hiF.length ? hiF : allF.filter(function (x) { return x.res >= MIN_RES; })).slice(0, 2);
       for (var w = 0; w < list.length; w++) rows.push({ t: tg, s: list[w] });
+    }
+    // config-page audio language preference — keep the picked language when present
+    if (MB_LANG && MB_LANG !== "all") {
+      var picked = rows.filter(function (x) { return (x.t.lang || "").toLowerCase() === MB_LANG; });
+      if (picked.length) rows = picked;
     }
     rows.sort(function (a, b) { return b.s.res - a.s.res; });
     for (var rI = 0; rI < rows.length && cards.length < 10; rI++) {
@@ -555,8 +595,10 @@ async function getStreamsInner(tmdbId, mediaType, seasonNum, episodeNum) {
         description: lang,
         quality: titleStr,
         url: row.s.url,
-        headers: streamHeaders(row.s.src),
+        headers: streamHeaders(),
         provider: "moviebox",
+        audio: 1,
+        subs: false,
         type: isSeries ? "tv" : "movie",
         size: row.s.size || 0
       });
