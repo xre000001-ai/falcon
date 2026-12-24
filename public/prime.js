@@ -11,7 +11,7 @@ var NF_BASE = "https://net89.cc";   // ★ v3.7.47
 var OTT = "pv";
 var MOBILE_PREFIX = "/mobile/pv";
 var DISPLAY = "Prime Video";
-var VERIFY_HOSTS = ["https://net89.cc", "https://net52.cc", "https://net12.cc", "https://net32.cc"];   // ★ v3.7.47: net52→net89 চলে-গেছে; redirect-follow
+var VERIFY_HOSTS = ["https://net89.cc", "https://net52.cc", "https://net12.cc", "https://net32.cc"];   // v3.7.47: net52 moved to net89; redirect-follow
 
 var UA_MOBILE = "Mozilla/5.0 (Linux; Android 13; Pixel 5 Build/TQ3A.230901.001; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/144.0.7559.132 Safari/537.36 /OS.Gatu v3.0";
 var UA_DESKTOP = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36";
@@ -53,11 +53,11 @@ var _userToken = null, _userTokenTs = 0;
 var T_HASH_TTL = 15 * 3600 * 1000;
 var API_BASE_TTL = 24 * 3600 * 1000;
 var TOKEN_TTL = 3600 * 1000;
-// R294-ক্রস-লাইফটাইম-ক্যাশ: Nuvio-প্রতি-ক্লিকে-নতুন-VM-হলেও-টিকে (localStorage-গার্ডেড)
+// R294 cross-lifetime cache: survives Nuvio's per-click fresh VM (localStorage-guarded)
 function stGet(k) { try { if (typeof localStorage !== "undefined" && localStorage && localStorage.getItem) { var v = localStorage.getItem("__fc_" + k); if (v) { var o = JSON.parse(v); if (o && o.v && (!o.exp || Date.now() < o.exp)) return o.v; } } } catch (eS) {} return null; }
 function stSet(k, v, ttl) { try { if (typeof localStorage !== "undefined" && localStorage && localStorage.setItem) { var s0 = JSON.stringify({ v: v, exp: Date.now() + ttl }); if (s0.length < 150000) localStorage.setItem("__fc_" + k, s0); } } catch (eS) {} }
-var RES_TTL = 60 * 60 * 1000; // প্যাক-গতি: ১ঘ
-var SEARCH_TTL = 6 * 60 * 60 * 1000; // প্যাক-গতি: ৬ঘ (সার্চ=স্থিতিশীল-সূচি)
+var RES_TTL = 60 * 60 * 1000; // pack speed: 1h
+var SEARCH_TTL = 6 * 60 * 60 * 1000; // pack speed: 6h (search = stable index)
 var _searchCache = {};
 var TMDB_TTL = 30 * 60 * 1000;
 var _resCache = {}, _deadCache = {}, _tmdbCache = {};
@@ -72,7 +72,7 @@ function withTimeout(p, ms) {
 async function warmup() {
   var t0 = Date.now();
   try {
-    await Promise.all([bypass(), (async function () { // R294: ঠান্ডা-চেইন-সমান্তরাল
+    await Promise.all([bypass(), (async function () { // R294: cold chain in parallel
       try { await withTimeout(getUserToken(FALLBACK_API_BASES[0]), 2500); return; } catch (e0) {}
       try { var wb = await resolveApiBase(); await getUserToken(wb); } catch (e1) {}
     })()]);
@@ -171,7 +171,7 @@ async function bypass() {
   } catch (eShared) {}
   var _sT = stGet("thash");
   if (_sT) { _tHash = _sT; _tHashTs = Date.now(); return _sT; }
-  // ★ v3.7.47 adaptive-verify: মনে-রাখা-হোস্ট → প্রার্থী-তালিকা → 301-Location-follow
+  // v3.7.47 adaptive-verify: remembered host → candidate list → 301-Location-follow
   var body = "g-recaptcha-response=" + uuid();
   var vHeaders = function (h) { return {
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
@@ -217,7 +217,7 @@ async function bypass() {
   return cookie;
 }
 
-function nfBase() { try { return stGet("vhost") || NF_BASE; } catch (eN) { return NF_BASE; } }   // ★ verify-হোস্ট=API-হোস্ট
+function nfBase() { try { return stGet("vhost") || NF_BASE; } catch (eN) { return NF_BASE; } }   // verified host = API host
 async function nfGet(path, tHash) {
   var nb = nfBase();
   var url = nb + path + (path.indexOf("?") >= 0 ? "&" : "?") + "t=" + Math.floor(Date.now() / 1000);
@@ -263,7 +263,7 @@ async function resolveApiBase() {
     if (decoded && decoded.indexOf("http") === 0) return decoded.replace(/\/+$/, "");
     throw new Error("no token_hash");
   }
-  var pool = candidates.slice(0, 5); // R294: সব-প্রার্থী-একসাথে-রেস — আপনার-নেটে-যে-দ্রুত-সে-জেতে
+  var pool = candidates.slice(0, 5); // R294: race all candidates at once — fastest on the user's network wins
   var winner = await new Promise(function (resolve) {
     var pending = pool.length, done = false;
     pool.forEach(function (c) {
@@ -271,7 +271,7 @@ async function resolveApiBase() {
     });
   });
   if (winner) { _apiBase = winner; _apiBaseTs = Date.now(); stSet("abase", winner, 20 * 3600 * 1000); log("apiBase(race)=" + winner); return winner; }
-  for (var j = 4; j < candidates.length && j < 6; j++) { // প্যাক-গতি: serial-অন্বেষণ ≤২
+  for (var j = 4; j < candidates.length && j < 6; j++) { // pack speed: serial probing capped at 2
     try { var b2 = await probe(candidates[j]); _apiBase = b2; _apiBaseTs = Date.now(); log("apiBase=" + b2); return b2; } catch (e2) {}
   }
   throw new Error("api base unresolved");
@@ -306,7 +306,7 @@ async function validateStream(link) {
   var out = { ok: false, quality: "1080p", langs: [], subs: false, subTracks: [] };
   try {
     var r = await withTimeout(fetch(link, { headers: { "Referer": NF_BASE, "User-Agent": UA_DESKTOP } }), 1200).catch(function (eTo) { return { __to: true }; });
-    if (r.__to) { out.ok = true; out.deviceOnly = true; return out; } // ধীর-CDN-ও-ব্যবহারকারীর-ডিভাইসে-চলতে-পারে — কার্ড-আটকাও-না
+    if (r.__to) { out.ok = true; out.deviceOnly = true; return out; } // slow CDN may still play on-device — never drop the card
     var t = await r.text();
     if (t.indexOf("#EXTM3U") !== 0) return out;
     var maxH = 0, m;
@@ -336,7 +336,7 @@ async function validateStream(link) {
       for (var di = 0; di < out.subTracks.length; di++) if (out.subTracks[di].url === u) dup = true;
       if (!dup) out.subTracks.push({ url: u, language: ln.toLowerCase(), name: nm2 });
     }
-    // মাস্টার-বৈধ-ই-যথেষ্ট: ভ্যারিয়েন্ট-প্রিচেক-বাদ (গতি + ডিভাইস-সত্য — সার্ভার-IP-ব্লক-তবু-ডিভাইসে-চলে)
+    // master-valid is enough: skip variant precheck (speed + device truth — server-IP blocks still play on-device)
     out.ok = true;
     return out;
   } catch (e) { return out; }
@@ -345,9 +345,9 @@ async function validateStream(link) {
 function pad2(n) { return ("0" + n).slice(-2); }
 
 function buildCard(cand, pj, check, isTv, wantS, wantE, year) {
-  // চূড়ান্ত-বিন্যাস (ব্যবহারকারীর-নমুনা): নাম=⧉ শিরোনাম ⏎ ⬡ Movie|SxxEyy · এপি — ব্যাজ=◫ q ◫ — desc=ভাষা-তথ্য
+  // final card layout (user sample): name=⧉ title ⏎ ⬡ Movie|SxxEyy · ep — badge=◫ q ◫ — desc=language info
   var qt = String(check.quality || "").replace("p", "");
-  var badge = "\u25eb 1080 \u25eb"; // ব্যবহারকারী-নির্দেশ: name-এ-সমাধান-সর্বদা 1080 (চেক-নিষিদ্ধ)
+  var badge = "\u25eb 1080 \u25eb"; // user directive: resolution in name always 1080 (no live check)
   var lSum = "";
   if (check.langs.length > 1) {
     var fl = check.langs.indexOf("English") >= 0 ? "English" : check.langs[0];
@@ -366,11 +366,11 @@ function buildCard(cand, pj, check, isTv, wantS, wantE, year) {
   }
   var title = lines.join("\n");
   var card = {
-    name: badge || title, // নাম = ◫ 1080 ◫ (ব্যবহারকারীর-নমুনা: Name ↔ ◫ 1080 ◫)
+    name: badge || title, // name = ◫ 1080 ◫ (user sample: Name ↔ ◫ 1080 ◫)
     title: title,
-    description: lSum, // ভাষা-তথ্য (MULTI (English · +N) · sub)
+    description: lSum, // language info (MULTI (English · +N) · sub)
     url: pj.video_link,
-    quality: title, // ব্যাজ = দুই-লাইন (⧉ শিরোনাম ⏎ ⬡ Movie|SxxEyy · এপি)
+    quality: title, // badge = two lines (⧉ title ⏎ ⬡ Movie|SxxEyy · ep)
     headers: {
       "Referer": pj.referer || NF_BASE,
       "User-Agent": UA_DESKTOP
@@ -383,7 +383,7 @@ function buildCard(cand, pj, check, isTv, wantS, wantE, year) {
 }
 
 function rankResults(rows, title, year) {
-  // সোর্স-`ডাটা: search.php ব্যাক-10 {id,t} — বছর থাকে না! তাই বিরামচিহ্ন-নিরপেক্ষ+বছর-গেট-শুধু-বছর-থাকলে
+  // source data: search.php returns 10 {id,t} — no year! So punctuation-neutral matching + year-gate only when a year exists
   var normN = function (x) { return String(x || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim(); };
   var nt = normN(title);
   var infoYear = parseInt(year, 10) || 0;
@@ -399,10 +399,10 @@ function rankResults(rows, title, year) {
       if (rowY && infoYear && rowY === infoYear) score += 30;
     } else {
       if (rowY && infoYear && Math.abs(rowY - infoYear) > 1) continue;
-      var tw = nt.split(" "), rws = rt.split(" "), hit = 0; // স্ট্রিক্ট-ওয়ার্ড ('seven'⊆'seventh-son' ফাঁদ-বন্ধ)
+      var tw = nt.split(" "), rws = rt.split(" "), hit = 0; // strict word match (blocks the 'seven' inside 'seventh son' trap)
       for (var w = 0; w < tw.length; w++) if (tw[w] && rws.indexOf(tw[w]) >= 0) hit++;
       var ratio = hit / tw.length;
-      var extra = Math.max(0, rt.split(" ").length - tw.length); // বাড়তি-শব্দ = সম্ভবত ভিন্ন-কনটেন্ট (arc/special)
+      var extra = Math.max(0, rt.split(" ").length - tw.length); // extra words = probably different content (arc/special)
       if (rt.indexOf(nt) === 0 || nt.indexOf(rt) === 0) score = 80 - 12 * extra;
       else if (ratio >= 0.75) score = ratio * 70 - 20 * extra;
       else continue;
@@ -450,7 +450,7 @@ async function getTMDB(tmdbId, mediaType) {
   if (hit && Date.now() - hit.ts < TMDB_TTL) return hit.v;
   var endpoint = mediaType === "tv" ? "tv" : "movie";
   var num = String(tmdbId);
-  // tt-id → numeric-রেজলভ (find, একবার-ক্যাশ) — fallback-ক্রমে TMDB এখন cinemeta-র আগে
+  // tt-id → numeric resolve (find, cached once) — fallback order: TMDB now before cinemeta
   if (!/^\d+$/.test(num)) {
     var ckN = "num|" + num;
     var hitN = _tmdbCache[ckN];
@@ -498,7 +498,7 @@ async function getAltTitles(tmdbId, mediaType, title) {
   if (hit && Date.now() - hit.ts < TMDB_TTL) return hit.v;
   var endpoint = mediaType === "tv" ? "tv" : "movie";
   var num = /^\d+$/.test(String(tmdbId)) ? String(tmdbId) : null;
-  // AKA-ফিচার: tt-id → প্রথমে TMDB-find দিয়ে numeric-id রেজলভ (আগে tt-সরাসরি-404→সবসময়-খালি-আসত!)
+  // AKA feature: tt-id → resolve the numeric id via TMDB-find first (before: raw tt 404'd → always empty!)
   if (!num && /^tt\d+$/.test(String(tmdbId))) {
     try {
       var furl = TMDB_BASE + "/find/" + tmdbId + "?external_source=imdb_id&api_key=";
@@ -520,7 +520,7 @@ async function getAltTitles(tmdbId, mediaType, title) {
         withTimeout(fetch(u2 + TMDB_API_KEYS[1]), 7000).then(function (r) { return r.ok ? r.json() : Promise.reject(0); })
       ]).catch(function () { return null; });
       var rows2 = (d2 && (d2.results || d2.titles)) || [];
-      // AKA-নির্বাচন: US/GB-আগে → ল্যাটিন-লিপি (সাইট-সূচি-ল্যাটিন), হুবহু-নাম-বাদ
+      // AKA pick: US/GB first → Latin script (site index is Latin), skip exact-name dupes
       var cand2 = [];
       for (var i = 0; i < rows2.length; i++) {
         var t2 = rows2[i].title || rows2[i].name || "";
@@ -528,7 +528,7 @@ async function getAltTitles(tmdbId, mediaType, title) {
         if (!/^[A-Za-z0-9][A-Za-z0-9 :'&\-\.,!\?]*$/.test(t2)) continue;
         cand2.push({ t: t2, cc: rows2[i].iso_3166_1 || "" });
       }
-      // শব্দ-ওভারল্যাপ-অগ্রাধিকার (মূল-শিরোনামের-শব্দ-ভাগ-করা-AKA-ই-সার্চে-কাজে-দেয়), তারপর US/GB
+      // word-overlap priority (AKAs sharing words with the original title work in search), then US/GB
       var tw2 = title.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
       var ov = function (t) { var w = t.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean); var h = 0; for (var q = 0; q < w.length; q++) if (tw2.indexOf(w[q]) >= 0) h++; return h; };
       cand2.sort(function (a, b) { var d = ov(b.t) - ov(a.t); if (d) return d; var p = function (c) { return c === "US" ? 0 : c === "GB" ? 1 : 2; }; return p(a.cc) - p(b.cc); });
@@ -543,9 +543,9 @@ async function resolveCandidate(tHash, apiBase, token, cand, wantS, wantE, media
   try {
     var post = await nfGet(MOBILE_PREFIX + "/post.php?id=" + cand.id, tHash);
     if (!post || post.status !== "y") return { cand: cand, error: "post denied" };
-    // বছর-গার্ড: সাইট-সাল মেটা-সাল থেকে >১ দূরে = ভুল-মুভি (কঠোর-নিয়ম)
+    // year-guard: site year >1 away from meta year = wrong movie (strict rule)
     var py = parseInt(String(post.year || ""), 10);
-    if (infoYear && py && Math.abs(py - infoYear) > 1 && mediaType !== "tv") return { cand: cand, error: "year mismatch (" + py + " vs " + infoYear + ")" };   // ★ v3.7.47: TV-তে-শিথিল (সাইট-সর্বশেষ-সিজনের-বছর-দেয়)
+    if (infoYear && py && Math.abs(py - infoYear) > 1 && mediaType !== "tv") return { cand: cand, error: "year mismatch (" + py + " vs " + infoYear + ")" };   // v3.7.47: relaxed for TV (site reports the latest season's year)
     var validEps = (post.episodes || []).filter(function (e) { return e && e.id; });
     var isSeries;
     if (post.type === "t") isSeries = true;
@@ -595,31 +595,31 @@ async function resolveCandidate(tHash, apiBase, token, cand, wantS, wantE, media
     }), 3000);
     var pj = await pres.json();
     if (!pj || !pj.video_link) return { cand: cand, error: "no video_link" };
-    // সোর্স-ডেটা: post.lang = পূর্ণ-অডিও-তালিকা — প্রোব-ল্যাঙ্গস-না-দিলে-এটাই-কার্ডে-যাবে
+    // source data: post.lang = full audio list — goes on the card when probe langs are missing
     var postLangs = [];
     try { (post.lang || []).forEach(function (x) { if (x && x.l) postLangs.push(String(x.l)); }); } catch (eL) {}
     return { cand: cand, playId: playId, videoLink: pj.video_link, pj: pj, isSeries: isSeries, postLangs: postLangs };
   } catch (eC) { return { cand: cand, error: eC.message }; }
 }
 
-function getTMDBRetry(tmdbId, mediaType) {   // ★ v3.7.47: ৩৫০ms-পরে-একবার-আর (TMDB-ঝিঁঝিঁ-প্রতিরোধ)
+function getTMDBRetry(tmdbId, mediaType) {   // v3.7.47: one retry after 350ms (guards TMDB flake)
   return new Promise(function (r8) { setTimeout(r8, 350); }).then(function () { return getTMDB(tmdbId, mediaType); }).catch(function () { return null; });
 }
 async function getMeta(tmdbId, mediaType) {
   var ckM = mediaType + "|" + tmdbId;
   var hitM = _tmdbCache[ckM];
   if (hitM && Date.now() - hitM.ts < TMDB_TTL) return hitM.v;
-  var _sM = stGet("meta:" + ckM); // R297: ক্রস-লাইফটাইম-meta — নতুন-EP/মেয়াদোত্তীর্ণ-ফলেও-TMDB-রাউন্ডট্রিপ-শূন্য
+  var _sM = stGet("meta:" + ckM); // R297 cross-lifetime meta — zero TMDB round-trip even after a new EP or expiry
   if (_sM) { _tmdbCache[ckM] = { ts: Date.now(), v: _sM }; return _sM; }
   var isTt = /^tt\d+$/.test(String(tmdbId));
   var jobs = [];
   jobs.push(isTt ? fetch("https://v3-cinemeta.strem.io/meta/" + (mediaType === "tv" ? "series" : "movie") + "/" + tmdbId + ".json").then(function (r) { return r.json(); }).catch(function () { return null; }) : Promise.resolve(null));
   jobs.push(getTMDB(tmdbId, mediaType).catch(function () { return getTMDBRetry(tmdbId, mediaType); }));   // ★ v3.7.47 TMDB-flake-retry
   jobs.push(isTt ? fetch("https://v2.sg.media-imdb.com/suggestion/t/" + encodeURIComponent(String(tmdbId)) + ".json").then(function (r) { return r.json(); }).catch(function () { return null; }) : Promise.resolve(null));
-  // গতি (R112-বেঞ্চ): Promise.all-এ-cinemetaর-অপেক্ষায়-সব-আটকাত (max 8.6s!) — এখন suggestion (~১৫০ms) আগে
+  // speed (R112 bench): Promise.all used to block on cinemeta (max 8.6s!) — now suggestion (~150ms) leads
   var pr9 = await Promise.all([jobs[2], jobs[1]]).catch(function () { return [null, null]; });
   var sg = pr9[0], tm = pr9[1], cin = null;
-  // ১) IMDb-suggestion (x.id হুবহু-মিল) — IMDb-নিজের-ডেটা, cinemeta-ভুল/খালি-হলে-এটাই-সত্য
+  // 1) IMDb suggestion (exact x.id match) — IMDb's own data; the truth when cinemeta is wrong/empty
   try {
     var sd = ((sg && sg.d) || []).filter(function (x) { return x && x.l && String(x.id) === String(tmdbId) && /feature|TV series/i.test(x.q || ""); });
     if (sd.length) {
@@ -630,8 +630,8 @@ async function getMeta(tmdbId, mediaType) {
       return outI;
     }
   } catch (eI) {}
-  // ২) cinemeta
-  // ২) TMDB (বেঞ্চমার্ক R112: গড় 111ms/সর্বোচ্চ 140ms — cinemeta গড় 849ms/সর্বোচ্চ 8.6s)
+  // 2) cinemeta
+  // 2) TMDB (bench R112: avg 111ms / max 140ms — cinemeta avg 849ms / max 8.6s)
   try { tm = await jobs[1]; } catch (eT9) { tm = null; }
   if (tm && tm.title) {
     var yrT = tm.year || null;
@@ -640,7 +640,7 @@ async function getMeta(tmdbId, mediaType) {
     log("meta(TMDB): \"" + tm.title + "\"");
     return outT;
   }
-  // ৩) Cinemeta (শেষ-ভরসা — ৩.৫s-সীমা)
+  // 3) Cinemeta (last resort — 3.5s cap)
   try { cin = await Promise.race([jobs[0], new Promise(function (r9) { setTimeout(function () { r9(null); }, 3500); })]).catch(function () { return null; }); } catch (eC9) { cin = null; }
   if (cin && cin.meta) {
     var mm = cin.meta;
@@ -688,7 +688,7 @@ async function getStreamsInner(tmdbId, mediaType, seasonNum, episodeNum) {
     var attempts = [info.title];
     var stripped = info.title.split(/[:\-\u2013(]/)[0].trim();
     if (stripped && stripped !== info.title) attempts.push(stripped);
-    {   // ★ v3.7.47 word-trim: ফুল-টাইটেল-সার্চ-খালি-হলে-ক্রমে-ছোট-প্রিফিক্স (search-index-quirk-প্রতিরোধ)
+    {   // v3.7.47 word-trim: when full-title search is empty, retry shorter prefixes in order (search-index quirk)
       var _words = info.title.split(/\s+/);
       for (var _wi = _words.length - 1; _wi >= 1; _wi--) {
         var _wq = _words.slice(0, _wi).join(" ");
@@ -705,7 +705,7 @@ async function getStreamsInner(tmdbId, mediaType, seasonNum, episodeNum) {
       return nfGet(MOBILE_PREFIX + "/search.php?s=" + encodeURIComponent(q), th).then(function (search) {
         var rows = (search && search.searchResult) || [];
         if (rows.length) return rankResults(rows, q, info.year);
-        // net52-সার্চ-নোড-ঝিঁঝিঁ: খালি-উত্তর → ৮০০ms পরে ১-রিট্রাই (R124/R131-প্রমাণ)
+        // search-node flake: empty answer → one retry after 800ms (proven R124/R131)
         return new Promise(function (res2) { setTimeout(res2, 400); }).then(function () {
           return nfGet(MOBILE_PREFIX + "/search.php?s=" + encodeURIComponent(q), th).then(function (s2) {
             var rows2 = (s2 && s2.searchResult) || [];
@@ -720,7 +720,7 @@ async function getStreamsInner(tmdbId, mediaType, seasonNum, episodeNum) {
     }
 
     var candidates = [];
-    // সমান্তরাল-কিন্তু-অগ্রাধিকার-নির্বাচন: পুরো-টাইটেল আগে, কাটা-টাইটেল শুধু-ফ্যালব্যাক
+    // parallel but priority-picked: full title first, trimmed title only as fallback
     var waves = await Promise.all(attempts.map(function (q) { return searchRanked(q, tHash); }));
     for (var wi = 0; wi < waves.length; wi++) if (waves[wi] && waves[wi].length) { candidates = waves[wi]; break; }
 
@@ -748,7 +748,7 @@ async function getStreamsInner(tmdbId, mediaType, seasonNum, episodeNum) {
       return resolveCandidate(tHash, apiBase, token, c, wantS, wantE, mediaType, info && info.year || null);
     }));
     var resolved = rArr.filter(function (R) { return R && R.videoLink; });
-    if (!resolved.length && rArr.length) {   // ★ v3.7.47 ডায়াগ: কেন-ফেল-সেটা-লগ
+    if (!resolved.length && rArr.length) {   // v3.7.47 diag: log why the resolve failed
       try {
         var _errs = rArr.map(function (R2) { return R2 && R2.error ? (R2.cand && R2.cand.t ? R2.cand.t + '=' + R2.error : R2.error) : (R2 && R2.videoLink ? 'ok' : 'throw'); }).slice(0, 5).join(' | ');
         log('resolve-fail: ' + _errs);
@@ -756,8 +756,8 @@ async function getStreamsInner(tmdbId, mediaType, seasonNum, episodeNum) {
     }
     if (resolved.length) log("links resolved t=" + (Date.now() - t0) + "ms (" + resolved.length + ")");
 
-    // সব-স্ট্রিম: প্রতিটা-ক্যান্ডিডেট-যাচাই-সমান্তরালে, বাজেটের-ভেতরে-যত-জীবন্ত-তত-কার্ড
-    var fastMode = true; // ব্যবহারকারী-নির্দেশ (3.7.40): dead/live-চেক-সম্পূর্ণ-বাদ — সেটিং-যা-ই-হোক
+    // all streams: verify every candidate in parallel, keep as many live as the budget allows
+    var fastMode = true; // user directive (3.7.40): no dead/live checks at all — regardless of setting
     function fakeCheck() { return Promise.resolve({ ok: true, quality: "1080p", langs: [], subs: false, subTracks: [] }); }
     function withBudget(p, ms) { return Promise.race([p, new Promise(function (res2) { setTimeout(function () { res2(null); }, ms); })]); }
     var checks = resolved.map(function (R) {
@@ -771,14 +771,14 @@ async function getStreamsInner(tmdbId, mediaType, seasonNum, episodeNum) {
     var tV = Date.now();
     var done = await Promise.all(checks.map(function (c) { return withBudget(c.p, BUDGET).then(function (v) { return { R: c.R, check: v }; }); }));
     if (!fastMode && !done.some(function (d) { return d.check && d.check.ok; })) {
-      // কেউ-বাজেটে-শেষ-হয়নি → আরেক-বার-ছোট-অপেক্ষা
+      // none finished within budget → one short extra wait
       done = await Promise.all(checks.map(function (c) {
         return Promise.race([c.p.then(function (v) { return { R: c.R, check: v }; }), budgetTimeout(c, 1200)]);
       }));
     }
     var cards = [];
     done.forEach(function (d) {
-      if (!d.check) return;                       // বাজেট-শেষ, dead-না — সাবধানে-স্কিপ
+      if (!d.check) return;                       // budget spent, not dead — skip carefully
       if (!d.check.ok) { deadIds[d.R.cand.id] = Date.now(); return; }
       log("stream OK " + d.R.cand.t + " [" + d.check.quality + "]");
       if (!d.check.langs.length && d.R.postLangs && d.R.postLangs.length) d.check.langs = d.R.postLangs.slice(0, 8);
@@ -788,7 +788,7 @@ async function getStreamsInner(tmdbId, mediaType, seasonNum, episodeNum) {
       var qRank = { "1080p": 3, "720p": 2, "480p": 1 };
       cards.sort(function (a, b) { return (qRank[b.quality] || 0) - (qRank[a.quality] || 0); });
       cachePut(_resCache, ck, { ts: Date.now(), streams: cards });
-      stSet("res:" + ck, cards, 6 * 3600 * 1000); // স্টোরেজ-৬ঘ (মেমোরি-১ঘ) — VM-মৃত্যুর-পরেও-৬ঘ-পুনরাবৃত্তি-শূন্য-রাউন্ডট্রিপ
+      stSet("res:" + ck, cards, 6 * 3600 * 1000); // storage 6h (memory 1h) — even after VM death, 6h of repeats cost zero round-trips
       log("returning " + cards.length + " card(s) t=" + (Date.now() - t0) + "ms");
       return cards;
     }
@@ -799,6 +799,6 @@ async function getStreamsInner(tmdbId, mediaType, seasonNum, episodeNum) {
     return [];
   }
 }
-// আগ্রাসী-উষ্ণতা: Nuvio-প্যাক-লোডের-সাথে-সাথেই-auth-রেজলভ (ক্লিকের-আগেই-প্রস্তুত)
+// aggressive warmup: resolve auth the moment Nuvio loads the pack (ready before the first click)
 try { setTimeout(function () { warmup(); }, 0); } catch (eWu) {}
 })();

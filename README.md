@@ -1,29 +1,27 @@
 # Falcon
 
-Nuvio plugin pack — Netflix, Disney+ (Hotstar) & Prime Video sources with multi-audio and subtitles, resolved fully on-device.
+Nuvio plugin pack — multi-source movies & series with multi-audio and subtitles, resolved fully on-device.
 
 **Install (Nuvio → Settings → Plugins → Add repository):**
 ```
 https://xre000001-ai.github.io/falcon/plugin/v3/manifest.json
 ```
-(কিছু-বিল্ডে-রিপো-URL-নেয়: `https://xre000001-ai.github.io/falcon/plugin/v3`)
+(Some builds also accept the repo URL: `https://xre000001-ai.github.io/falcon/plugin/v3`)
 
 - Config page: **https://xre000001-ai.github.io/falcon/** (dark premium, source selection)
-- Filter sources: `…/manifest.json?sources=netflix,prime` — ম্যানিফেস্টে-static, সব-৩-স্ক্র্যাপার-চালু-থাকে; Nuvio-তে-toggle-করে-বন্ধ-করো
-- Provider updates: scraper `version` bump → Nuvio ৬ঘণ্টা-রি-চেক/ম্যানুয়াল-রিফ্রেশ
+- Filter sources: `…/manifest.json?sources=<id1>,<id2>` — static in the manifest, all scrapers stay on; toggle them off inside Nuvio
+- Provider updates: scraper `version` bump → Nuvio re-checks every 6 hours (or manual refresh)
 
 **Structure (Nuvio plugin-pack standard):**
 ```
 docs/
-├─ index.html                    ← config page (location.origin — যেকোনো-হোস্টে-চলে)
+├─ index.html                    ← config page (location.origin — works on any host)
 ├─ logo-falcon.png
 └─ plugin/v3/
    ├─ manifest.json              ← {name, version, scrapers:[{id, filename, supportedTypes, formats, logo, settings}]}
    └─ providers/
-      ├─ netflix.js              ← getStreams(tmdbId, mediaType, season, episode) — on-device QuickJS
-      ├─ hotstar.js
-      └─ prime.js
+      └─ <source>.js             ← getStreams(tmdbId, mediaType, season, episode) — on-device QuickJS
 ```
-server.js (root) = ঐচ্ছিক-নিজস্ব-hoster (BeamUp/দেশি-সার্ভারে) — Nuvio-র-জন্য-দরকার-নেই; উপরের-static-ই-সম্পূর্ণ-প্লাগইন।
+server.js (root) = optional self-hoster (BeamUp / your own box) — not needed for Nuvio; the static bundle above is the complete plugin.
 
-Deploy: GitHub Pages (main → /docs)। Repo-public (free-plan Pages; Nuvio-অথ-ছাড়া-ফেচ)।
+Deploy: GitHub Pages (main → /docs). Repo public (free-plan Pages; Nuvio fetches without auth).

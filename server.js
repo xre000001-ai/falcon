@@ -7,11 +7,11 @@ const PUBLIC = path.join(__dirname, 'public');
 const JS_HEADERS = { 'content-type': 'application/javascript; charset=utf-8', 'cache-control': 'no-store, max-age=0', 'cdn-cache-control': 'no-store', 'access-control-allow-origin': '*' };
 const JS_HEADERS_VERSIONED = { 'content-type': 'application/javascript; charset=utf-8', 'cache-control': 'public, max-age=86400', 'access-control-allow-origin': '*' };
 const TMDB_KEY = '439c478a771f35c05022f9feabcca01c';
-// প্রক্রিয়া-সুরক্ষা: অস্থির-উৎসের-কোনো-async-ব্যর্থতাও সার্ভার-মারবে-না (ইনস্টল/স্ট্রিম-সর্বদা-উপলব্ধ)
+// process safety: no async failure from an unstable source should ever kill the server (install/stream always available)
 process.on('uncaughtException', (e) => { try { console.log('[falcon] uncaughtException:', (e && e.message || e).toString().slice(0, 100)); } catch (eL) {} });
 process.on('unhandledRejection', (e) => { try { console.log('[falcon] unhandledRejection:', String(e && (e.message || e)).slice(0, 100)); } catch (eL) {} });
-const VERSION = '3.7.47';
-const ALL_SOURCES = ['netflix', 'hotstar', 'prime'];
+const VERSION = '1.0.0';
+const ALL_SOURCES = ['netflix', 'hotstar', 'prime', 'moviebox'];
 
 const providers = {};
 for (const id of ALL_SOURCES) {
@@ -25,7 +25,7 @@ function packManifest(sources) {
   if (sources && sources.length && sources.length < ALL_SOURCES.length) {
     pack = Object.assign({}, pack, { scrapers: pack.scrapers.filter(s => sources.includes(s.id)) });
   }
-  // scraper-ভার্সন-সবসময়-অ্যাডন-ভার্সনের-সমান + ফাইলনামে-ভার্সন — Nuvio-রিফ্রেশ+Cloudflare-ক্যাশ-দুটোই-বাস্ট
+  // scraper version always equals the addon version + versioned filename — busts both the Nuvio refresh and Cloudflare cache
   const vtag = VERSION.replace(/\./g, '');
   pack = Object.assign({}, pack, {
     version: VERSION,
@@ -42,7 +42,7 @@ function stremioManifest() {
     id: 'community.falcon',
     version: VERSION,
     name: 'Falcon',
-    description: 'Netflix, Prime Video, Disney+ (Hotstar) & Zee5 desi serials — multi-audio, subtitles, direct streams.',
+    description: 'Multi-source movies & series — multi-audio, subtitles, on-device resolution.',
     types: ['movie', 'series'],
     resources: ['stream'],
     catalogs: [],
@@ -75,7 +75,7 @@ async function ttToTmdb(kind, tt) {
   return v;
 }
 
-const _memo = new Map(); // ৬০s-অ্যাডন-মেমো: Stremio-দ্বিগুণ-কল+তাৎক্ষণিক-রিপিট
+const _memo = new Map(); // 60s addon memo: Stremio double-calls + instant repeats
 async function resolveStreams(kind, id, s, e, sources) {
   const mk = kind + '|' + id + '|' + (s || '') + ':' + (e || '');
   const mh = _memo.get(mk);
@@ -107,7 +107,7 @@ async function resolveStreams(kind, id, s, e, sources) {
       console.log('[falcon] ' + pid + ' ' + tmdbId + ': ' + collected[idx].length + ' in ' + (Date.now() - pt0) + 'ms');
     } catch (err) { console.log('[falcon] ' + pid + ' error: ' + err.message); }
   })()).then(() => idx));
-  // কেউ-অপেক্ষা-করবে-না: প্রথম-যে-স্ট্রিম-দেয়-সাথে-সাথেই-প্রস্তুত
+  // nobody waits: answer as soon as the first provider delivers
   let winner = false;
   await new Promise(resolve => {
     let pending = done.length;
@@ -119,14 +119,14 @@ async function resolveStreams(kind, id, s, e, sources) {
     }).catch(() => { if (--pending === 0) resolve(); }));
   });
   if (winner) {
-    // ৫০০ms-গ্রেস: এই-ফাঁকে-অন্য-প্রোভাইডার-শেষ-হলে-ওরা-কার্ডও-একই-উত্তরে-যোগ-হয়
+    // 500ms grace: providers finishing inside this window join the same answer
     await Promise.race([Promise.all(done), new Promise(r => setTimeout(r, 300))]);
   }
   const out = [];
   for (const c of collected) if (c) for (const st of c) out.push(st);
   console.log('[falcon] TOTAL ' + kind + '/' + id + (isTv ? ':' + s + ':' + e : '') + ' = ' + out.length + ' stream(s) in ' + (Date.now() - t0) + 'ms');
   if (_memo.size > 300) _memo.clear();
-  if (out.length) _memo.set(mk, { ts: Date.now(), v: out }); // খালি-ফল-মেমো-নয় — প্রতি-কলে-তাজা-সুযোগ
+  if (out.length) _memo.set(mk, { ts: Date.now(), v: out }); // empty results are not memoized — every call gets a fresh chance
   return out;
 }
 
@@ -167,13 +167,13 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === '/plugin/manifest.json' || /^\/plugin\/v\d+\/manifest\.json$/.test(p)) {
       const srcParam = (u.searchParams.get('sources') || '').split(',').map(x => x.trim().toLowerCase()).filter(x => ALL_SOURCES.includes(x));
-      send(res, 200, JSON.stringify(packManifest(srcParam)), { 'content-type': 'application/json', 'cache-control': 'no-store', 'access-control-allow-origin': '*' }); // আপডেট-তাৎক্ষণিক — ক্যাশ-নয়
+      send(res, 200, JSON.stringify(packManifest(srcParam)), { 'content-type': 'application/json', 'cache-control': 'no-store', 'access-control-allow-origin': '*' }); // instant updates — never cached
     }
     if ((m = p.match(/^\/plugin\/(?:v\d+\/)?(?:providers\/)?([a-z0-9_-]+)\.js$/))) {
       let name = m[1];
       const versioned = /-[0-9]+$/.test(name);
-      if (!readPublic(name + '.js')) name = name.replace(/-[0-9]+$/, ''); // netflix-372 → netflix (ভার্সনযুক্ত-URL)
-      // ভার্সনযুক্ত-URL=অপরিবর্তনশীল → দীর্ঘ-ক্যাশ (Nuvio-প্লাগিন-লোড-তাৎক্ষণিক); খাঁটি-নাম → no-store
+      if (!readPublic(name + '.js')) name = name.replace(/-[0-9]+$/, ''); // legacy versioned URL → bare name
+      // versioned URL = immutable → long cache (instant plugin loads); bare name → no-store
       return sendFile(res, name + '.js', versioned ? JS_HEADERS_VERSIONED : JS_HEADERS);
     }
     return sendJson(res, 404, { error: 'not found' });
