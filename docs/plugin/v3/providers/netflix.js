@@ -3,7 +3,10 @@
 // Falcon — Netflix source (on-device resolution for Nuvio)
 module.exports = { getStreams: getStreamsInner, warmup: warmup, onSettings: onSettings };
 
-var TMDB_API_KEYS = ["1af06616dcbb28ff03088d87d63211f5", "439c478a771f35c05022f9feabcca01c"];
+var TMDB_API_KEYS = [].concat(
+  (typeof globalThis !== "undefined" && globalThis.TMDB_API_KEY) ? [String(globalThis.TMDB_API_KEY)] : [],
+  ["1af06616dcbb28ff03088d87d63211f5", "439c478a771f35c05022f9feabcca01c"]
+);
 var _tmdbKeyIdx = 0;
 function tmdbKeyFailed() { _tmdbKeyIdx = (_tmdbKeyIdx + 1) % TMDB_API_KEYS.length; }
 var TMDB_BASE = "https://api.themoviedb.org/3";
@@ -449,7 +452,7 @@ async function getTMDB(tmdbId, mediaType) {
   var hit = _tmdbCache[ck];
   if (hit && Date.now() - hit.ts < TMDB_TTL) return hit.v;
   var endpoint = mediaType === "tv" ? "tv" : "movie";
-  var num = String(tmdbId);
+  var num = String(tmdbId).replace(/^\s*(tmdb|imdb)\s*:\s*/i, "");
   // tt-id → numeric resolve (find, cached once) — fallback order: TMDB now before cinemeta
   if (!/^\d+$/.test(num)) {
     var ckN = "num|" + num;

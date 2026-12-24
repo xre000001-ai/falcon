@@ -8,7 +8,10 @@
  * Pure JS — QuickJS-safe (fetch + JSON only). English throughout. */
 module.exports = { getStreams: getStreamsInner, warmup: warmup, onSettings: onSettings };
 
-var TMDB_API_KEYS = ["1af06616dcbb28ff03088d87d63211f5", "439c478a771f35c05022f9feabcca01c"];
+var TMDB_API_KEYS = [].concat(
+  (typeof globalThis !== "undefined" && globalThis.TMDB_API_KEY) ? [String(globalThis.TMDB_API_KEY)] : [],
+  ["1af06616dcbb28ff03088d87d63211f5", "439c478a771f35c05022f9feabcca01c"]
+);
 var TMDB_BASE = "https://api.themoviedb.org/3";
 
 var WEB_SITE = "https://movieboxonline.org";
@@ -22,7 +25,7 @@ var MIN_RES = 720;                 // sub-720p never shown (fast + clean)
 var MB_LANG = "te";               // config-page audio language: "all" | hi | en | ta | te | bn
 var _h5Token = null, _h5TokenTs = 0;
 var _searchCache = {}, _streamCache = {}, _cardCache = {}, _tmdbCache = {};
-var SEARCH_TTL = 6 * 3600 * 1000, STREAM_TTL = 60 * 60 * 1000, CARD_TTL = 60 * 60 * 1000, TMDB_TTL = 30 * 60 * 1000, TOKEN_TTL = 25 * 60 * 1000;
+var SEARCH_TTL = 6 * 3600 * 1000, STREAM_TTL = 60 * 60 * 1000, CARD_TTL = 60 * 60 * 1000, TMDB_TTL = 24 * 3600 * 1000, TOKEN_TTL = 25 * 60 * 1000;
 var BUDGET_MS = 9500;
 var _settings = {};
 
@@ -270,7 +273,7 @@ async function getTMDB(tmdbId, mediaType) {
   var _sT = stGet("tmdb:" + ck);
   if (_sT) { cachePut(_tmdbCache, ck, _sT); return _sT; }
   var endpoint = mediaType === "tv" ? "tv" : "movie";
-  var num = String(tmdbId);
+  var num = String(tmdbId).replace(/^\s*(tmdb|imdb)\s*:\s*/i, "").trim();
   if (!/^\d+$/.test(num)) {
     try {
       var fd = await withTimeout(fetch(TMDB_BASE + "/find/" + num + "?external_source=imdb_id&api_key=" + TMDB_API_KEYS[0]), 6000).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; });
@@ -279,13 +282,21 @@ async function getTMDB(tmdbId, mediaType) {
       if (f0 && f0.id) num = String(f0.id);
     } catch (eN) {}
   }
+  // race the fallback keys in parallel — a slow/dead key can never stall the resolve
+  function tryKeyM(ki) {
+    return withTimeout(fetch(TMDB_BASE + "/" + endpoint + "/" + num + "?api_key=" + TMDB_API_KEYS[ki]), 5000).then(function (r) {
+      if (!r.ok) throw new Error("http " + r.status);
+      return r.json();
+    }).then(function (d0) {
+      if (!(d0 && (endpoint === "tv" ? d0.name : d0.title))) throw new Error("no title");
+      return d0;
+    });
+  }
   var data = null;
-  for (var i = 0; i < TMDB_API_KEYS.length && !data; i++) {
-    try {
-      var r = await withTimeout(fetch(TMDB_BASE + "/" + endpoint + "/" + num + "?api_key=" + TMDB_API_KEYS[i]), 6000);
-      if (!r.ok) continue;
-      data = await r.json();
-    } catch (eK) {}
+  if (TMDB_API_KEYS.length > 1) {
+    try { data = await Promise.any([tryKeyM(0), tryKeyM(1)]); } catch (eAny) { data = null; }
+  } else {
+    try { data = await tryKeyM(0); } catch (eOne) { data = null; }
   }
   var title = data ? (endpoint === "tv" ? data.name : data.title) : null;
   var rd = data ? (endpoint === "tv" ? data.first_air_date : data.release_date) : null;
@@ -484,7 +495,7 @@ async function warmup() {
   log("warm done t=" + (Date.now() - t0) + "ms");
 }
 
-async function getStreamsInner(tmdbId, mediaType, seasonNum, episodeNum) {
+async function getStreamsInner(tmdbId, mediaType, seasonNum, episodeNum, extraTitle) {
   var t0 = Date.now();
   var left = function () { return BUDGET_MS - (Date.now() - t0); };
   var wantS = parseInt(seasonNum, 10) || 1, wantE = parseInt(episodeNum, 10) || 1;
@@ -497,7 +508,8 @@ async function getStreamsInner(tmdbId, mediaType, seasonNum, episodeNum) {
     var _sC = stGet("cards:" + ck);
     if (_sC && _sC.length) { cachePut(_cardCache, ck, _sC); return _sC; }
 
-    var info = await withTimeout(getTMDB(tmdbId, mediaType), Math.min(6500, left()));
+    var info = (typeof extraTitle === "string" && extraTitle.trim()) ? { title: extraTitle.trim(), year: null, num: String(tmdbId) } : null;
+    if (!info) info = await withTimeout(getTMDB(tmdbId, mediaType), Math.min(6500, left()));
     if (!info || !info.title) { log("TMDB title missing"); return []; }
     log('TMDB "' + info.title + '" (' + (info.year || "?") + ") t=" + (Date.now() - t0) + "ms");
 
