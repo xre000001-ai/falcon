@@ -29,8 +29,10 @@ var SEARCH_TTL = 6 * 3600 * 1000, STREAM_TTL = 60 * 60 * 1000, CARD_TTL = 60 * 6
 var BUDGET_MS = 9500;
 var _settings = {};
 
-function stGet(k) { try { if (typeof localStorage !== "undefined" && localStorage && localStorage.getItem) { var v = localStorage.getItem("__fc_mb_" + k); if (v) { var o = JSON.parse(v); if (o && o.v && (!o.exp || Date.now() < o.exp)) return o.v; } } } catch (eS) {} return null; }
-function stSet(k, v, ttl) { try { if (typeof localStorage !== "undefined" && localStorage && localStorage.setItem) { var s0 = JSON.stringify({ v: v, exp: Date.now() + ttl }); if (s0.length < 150000) localStorage.setItem("__fc_mb_" + k, s0); } } catch (eS) {} }
+var ST_PREFIX = "__fc_mb10_";
+function stGet(k) { try { if (typeof localStorage !== "undefined" && localStorage && localStorage.getItem) { var v = localStorage.getItem(ST_PREFIX + k); if (v) { var o = JSON.parse(v); if (o && o.v && (!o.exp || Date.now() < o.exp)) return o.v; } } } catch (eS) {} return null; }
+function stSet(k, v, ttl) { try { if (typeof localStorage !== "undefined" && localStorage && localStorage.setItem) { var s0 = JSON.stringify({ v: v, exp: Date.now() + ttl }); if (s0.length < 150000) localStorage.setItem(ST_PREFIX + k, s0); } } catch (eS) {} }
+try { if (typeof localStorage !== "undefined" && localStorage) { var _rm = [], _n = localStorage.length, _i, _k; for (_i = 0; _i < _n; _i++) { _k = localStorage.key(_i); if (_k && _k.indexOf("__fc_mb_") === 0 && _k.indexOf(ST_PREFIX) !== 0) _rm.push(_k); } for (_i = 0; _i < _rm.length; _i++) localStorage.removeItem(_rm[_i]); } } catch (eSw) {}
 
 function withTimeout(p, ms) {
   return new Promise(function (resolve, reject) {
