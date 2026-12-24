@@ -242,37 +242,6 @@ async function resolveGdflixAll(gdUrl) {
     var mpd = html.match(/https?:\/\/pixeldrain\.[a-z]+\/u\/[A-Za-z0-9]+/i);
     if (mpd) found.push({ url: mpd[0].replace(/pixeldrain\.[a-z]+\/u\//i, "pixeldrain.dev/api/file/"), kind: "gdflix-pd", name: name });
     var mmg = html.match(/https?:\/\/(?!validate\.)(?!multiup\.)[a-z0-9.-]+\.workers\.dev\/[a-f0-9]{16,}(?:::[a-f0-9]{8,})?/i);
-    var mcf = html.match(/(?:href=")(\/?cflare\/\d+\/[A-Za-z0-9]+)"/i) || html.match(/href="(https?:\/\/[a-z0-9.-]*gdflix\.[a-z]+\/cflare\/\d+\/[A-Za-z0-9]+)"/i);
-    var probes = [];
-    if (mmg) probes.push((function (mgtUrl) {
-      return withTimeout(fetch(mgtUrl, { headers: { "User-Agent": KD_UA, "Range": "bytes=0-0", "Referer": gdUrl } }), 4500).then(function (r) {
-        return (r.status === 200 || r.status === 206) ? { url: mgtUrl, kind: "gdflix-mgt", name: name } : null;
-      }).catch(function () { return null; });
-    })(htmlUnesc(mmg[0])));
-    if (mcf) probes.push((function (cfRaw) {
-      var cfUrl = cfRaw.charAt(0) === "/" ? gdUrl.replace(/(https?:\/\/[^\/]+).*/, "$1") + cfRaw : cfRaw;
-      return kdFetch(cfUrl, 8000).then(function (cfHtml) {
-        var mc = cfHtml.match(/https?:\/\/cloud-dl\.[a-z0-9-]+\.workers\.dev\/[A-Za-z0-9%]+(?:::[A-Za-z0-9%]+)+\/[^"'\s<>]+/i);
-        if (!mc) return null;
-        var cUrl = htmlUnesc(mc[0]);
-        function probeCloud() {
-          return withTimeout(fetch(cUrl, { headers: { "User-Agent": KD_UA, "Range": "bytes=0-0", "Referer": gdUrl } }), 5000).then(function (rc) {
-            return (rc.status === 200 || rc.status === 206) ? rc.status : 0;
-          }).catch(function () { return 0; });
-        }
-        // burst-sensitive: one retry after a short backoff
-        return probeCloud().then(function (st1) {
-          if (st1) return true;
-          return new Promise(function (res2) { setTimeout(function () { res2(true); }, 600); }).then(probeCloud).then(function (st2) { return !!st2; });
-        }).then(function (ok) {
-          if (!ok) return null;
-          var raw = (cUrl.split("?")[0].split("/").pop() || "").replace(/\.zip$/i, "");
-          var fn = raw;
-          try { fn = decodeURIComponent(raw); } catch (eD) {}
-          return { url: cUrl, kind: "gdflix-cloud", name: fn };
-        }).catch(function () { return null; });
-      }).catch(function () { return null; });
-    })(mcf[1]));
     var pr = await Promise.all(probes);
     for (var pi = 0; pi < pr.length; pi++) if (pr[pi]) found.push(pr[pi]);
   } catch (eG) {}
@@ -378,10 +347,12 @@ async function getStreamsInner(tmdbId, mediaType, seasonNum, episodeNum, extraTi
     if (isSeries && info.num) epT = await withTimeout(getEpisode(info.num, wantS, wantE).catch(function () { return null; }), 2000).catch(function () { return null; });
 
     var kindRank = { pd: 0, "gdflix-pd": 0, r2: 0, "gdflix-mgt": 1, "gdflix-cloud": 2, gf: 3 };
+    var zipOf = function (k) { return /cloud/i.test(k) ? 1 : 0; };
     settled.sort(function (a, b) {
-      var ra = resFromName(a.url) || resFromName(a.name) || 0;
-      var rb = resFromName(b.url) || resFromName(b.name) || 0;
+      var ra = resFromName(a.url) || resFromName(a.name) || 1080;
+      var rb = resFromName(b.url) || resFromName(b.name) || 1080;
       if (rb !== ra) return rb - ra;
+      if (zipOf(a.kind) !== zipOf(b.kind)) return zipOf(a.kind) - zipOf(b.kind);
       return (kindRank[a.kind] || 9) - (kindRank[b.kind] || 9);
     });
     var seenU = {}, cards = [];
@@ -392,7 +363,7 @@ async function getStreamsInner(tmdbId, mediaType, seasonNum, episodeNum, extraTi
       var nm = d.name || "";
       var res = resFromName(d.url) || resFromName(nm) || 1080;
       var lang = langFromName(nm || d.url) || (/hindi/i.test(posts[0].title) ? "Hindi Dub" : /english/i.test(posts[0].title) ? "English Dub" : /eng sub/i.test(posts[0].title) ? "Eng Sub" : "Original");
-      var host = /pd/i.test(d.kind) ? "PixelDrain" : /mgt/i.test(d.kind) ? "MGT" : /cloud/i.test(d.kind) ? "FastCloud" : /r2/i.test(d.kind) ? "Direct" : "Mirror";
+      var host = /pd/i.test(d.kind) ? "PixelDrain" : /mgt/i.test(d.kind) ? "MGT" : /cloud/i.test(d.kind) ? "FastCloud\u00b7Zip\u00b7DL" : /r2/i.test(d.kind) ? "Direct" : "Mirror";
       var lines = [];
       if (isSeries) {
         lines.push("\u29c9 " + String(info.title).slice(0, 56));
