@@ -18,7 +18,7 @@ var KD_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML
 
 var BUDGET_MS = 12000;
 var TMDB_TTL = 24 * 3600 * 1000, SEARCH_TTL = 6 * 3600 * 1000, PAGE_TTL = 6 * 3600 * 1000, LINK_TTL = 2 * 3600 * 1000;
-var ST_PREFIX = "__fc_kd1_";
+var ST_PREFIX = "__fc_kd2_";
 var _tmdbCache = {}, _epCache = {}, _pageCache = {}, _linkCache = {};
 var _settings = {};
 
@@ -224,58 +224,61 @@ async function archiveLink(arcUrl, wantE, isSeries) {
   return res === false ? null : res;
 }
 
-// GDFlix file page → pick a playable mirror (pixeldrain first, MGT worker direct second)
-async function resolveGdflix(gdUrl) {
+// GDFlix file page → ALL playable mirrors (pixeldrain, MGT worker, fast-cloud resume), probed in parallel
+async function resolveGdflixAll(gdUrl) {
   var ck = "g|" + gdUrl;
   var hit = cacheGet(_linkCache, ck, LINK_TTL);
-  if (hit === false) return null;
+  if (hit === false) return [];
   if (hit) return hit;
   var _s = stGet(ck);
-  if (_s === false) { cachePut(_linkCache, ck, false); return null; }
+  if (_s === false) { cachePut(_linkCache, ck, false); return []; }
   if (_s) { cachePut(_linkCache, ck, _s); return _s; }
-  var out = false;
+  var found = [];
   try {
     var html = await kdFetch(gdUrl, 8000);
     var name = "";
     var mt = html.match(/<title>([^<]+)<\/title>/);
     if (mt) name = htmlUnesc(mt[1]).replace(/^\s*GDFlix\s*\|\s*/i, "").trim();
     var mpd = html.match(/https?:\/\/pixeldrain\.[a-z]+\/u\/[A-Za-z0-9]+/i);
-    if (mpd) {
-      out = { url: mpd[0].replace(/pixeldrain\.[a-z]+\/u\//i, "pixeldrain.dev/api/file/"), kind: "gdflix-pd", name: name };
-    } else {
-      // MGT direct worker link (hex::hex path only) — probe once with Range; dead instances skipped
-      var mmg = html.match(/https?:\/\/(?!validate\.)(?!multiup\.)[a-z0-9.-]+\.workers\.dev\/[a-f0-9]{16,}(?:::[a-f0-9]{8,})?/i);
-      if (mmg) {
-        var mgtUrl = htmlUnesc(mmg[0]);
-        try {
-          var r = await withTimeout(fetch(mgtUrl, { headers: { "User-Agent": KD_UA, "Range": "bytes=0-0", "Referer": gdUrl } }), 4500);
-          if (r.status === 200 || r.status === 206) out = { url: mgtUrl, kind: "gdflix-mgt", name: name };
-        } catch (eM) {}
-      }
-      if (!out) {
-        // FAST CLOUD page → "Cloud Resume Download" anchor: instant, resume-capable, no login
-        var mcf = html.match(/(?:href=")(\/?cflare\/\d+\/[A-Za-z0-9]+)"/i) || html.match(/href="(https?:\/\/[a-z0-9.-]*gdflix\.[a-z]+\/cflare\/\d+\/[A-Za-z0-9]+)"/i);
-        if (mcf) {
-          var cfUrl = mcf[1].charAt(0) === "/" ? gdUrl.replace(/(https?:\/\/[^\/]+).*/, "$1") + mcf[1] : mcf[1];
-          try {
-            var cfHtml = await kdFetch(cfUrl, 8000);
-            var mc = cfHtml.match(/https?:\/\/cloud-dl\.[a-z0-9-]+\.workers\.dev\/[A-Za-z0-9%]+(?:::[A-Za-z0-9%]+)+\/[^"\'\s<>]+/i);
-            if (mc) {
-              var cUrl = htmlUnesc(mc[0]);
-              var rc = await withTimeout(fetch(cUrl, { headers: { "User-Agent": KD_UA, "Range": "bytes=0-0" } }), 5000);
-              if (rc.status === 200 || rc.status === 206) {
-                var fn = decodeURIComponent((cUrl.split("?")[0].split("/").pop() || "").replace(/\.zip$/i, ""));
-                if (!name) name = fn;
-                out = { url: cUrl, kind: "gdflix-cloud", name: fn };
-              }
-            }
-          } catch (eC) {}
+    if (mpd) found.push({ url: mpd[0].replace(/pixeldrain\.[a-z]+\/u\//i, "pixeldrain.dev/api/file/"), kind: "gdflix-pd", name: name });
+    var mmg = html.match(/https?:\/\/(?!validate\.)(?!multiup\.)[a-z0-9.-]+\.workers\.dev\/[a-f0-9]{16,}(?:::[a-f0-9]{8,})?/i);
+    var mcf = html.match(/(?:href=")(\/?cflare\/\d+\/[A-Za-z0-9]+)"/i) || html.match(/href="(https?:\/\/[a-z0-9.-]*gdflix\.[a-z]+\/cflare\/\d+\/[A-Za-z0-9]+)"/i);
+    var probes = [];
+    if (mmg) probes.push((function (mgtUrl) {
+      return withTimeout(fetch(mgtUrl, { headers: { "User-Agent": KD_UA, "Range": "bytes=0-0", "Referer": gdUrl } }), 4500).then(function (r) {
+        return (r.status === 200 || r.status === 206) ? { url: mgtUrl, kind: "gdflix-mgt", name: name } : null;
+      }).catch(function () { return null; });
+    })(htmlUnesc(mmg[0])));
+    if (mcf) probes.push((function (cfRaw) {
+      var cfUrl = cfRaw.charAt(0) === "/" ? gdUrl.replace(/(https?:\/\/[^\/]+).*/, "$1") + cfRaw : cfRaw;
+      return kdFetch(cfUrl, 8000).then(function (cfHtml) {
+        var mc = cfHtml.match(/https?:\/\/cloud-dl\.[a-z0-9-]+\.workers\.dev\/[A-Za-z0-9%]+(?:::[A-Za-z0-9%]+)+\/[^"'\s<>]+/i);
+        if (!mc) return null;
+        var cUrl = htmlUnesc(mc[0]);
+        function probeCloud() {
+          return withTimeout(fetch(cUrl, { headers: { "User-Agent": KD_UA, "Range": "bytes=0-0", "Referer": gdUrl } }), 5000).then(function (rc) {
+            return (rc.status === 200 || rc.status === 206) ? rc.status : 0;
+          }).catch(function () { return 0; });
         }
-      }
-    }
+        // burst-sensitive: one retry after a short backoff
+        return probeCloud().then(function (st1) {
+          if (st1) return true;
+          return new Promise(function (res2) { setTimeout(function () { res2(true); }, 600); }).then(probeCloud).then(function (st2) { return !!st2; });
+        }).then(function (ok) {
+          if (!ok) return null;
+          var raw = (cUrl.split("?")[0].split("/").pop() || "").replace(/\.zip$/i, "");
+          var fn = raw;
+          try { fn = decodeURIComponent(raw); } catch (eD) {}
+          return { url: cUrl, kind: "gdflix-cloud", name: fn };
+        }).catch(function () { return null; });
+      }).catch(function () { return null; });
+    })(mcf[1]));
+    var pr = await Promise.all(probes);
+    for (var pi = 0; pi < pr.length; pi++) if (pr[pi]) found.push(pr[pi]);
   } catch (eG) {}
-  cachePut(_linkCache, ck, out); stSet(ck, out, LINK_TTL);
-  return out === false ? null : out;
+  var outv = found.length ? found : false;
+  cachePut(_linkCache, ck, outv); stSet(ck, outv, LINK_TTL);
+  return found;
 }
 
 var LANG_MAP = [["HIN", "Hindi"], ["HINDI", "Hindi"], ["KOR", "Korean"], ["ENG", "English"], ["TAM", "Tamil"], ["TEL", "Telugu"], ["PUN", "Punjabi"], ["CHN", "Chinese"], ["MAND", "Chinese"], ["JPN", "Japanese"], ["THAI", "Thai"], ["TUR", "Turkish"], ["BAN", "Bangla"], ["BEN", "Bangla"], ["SPA", "Spanish"], ["FRE", "French"], ["RUS", "Russian"], ["POL", "Polish"]];
@@ -345,29 +348,51 @@ async function getStreamsInner(tmdbId, mediaType, seasonNum, episodeNum, extraTi
     if (!posts.length) { log("no post match"); return []; }
     log("posts " + posts.length + " t=" + (Date.now() - t0) + "ms");
 
-    for (var p = 0; p < posts.length; p++) {
-      var pa = await withTimeout(postArchives(posts[p].slug), Math.min(7000, left()));
-      if (!pa.arcs || !pa.arcs.length) continue;
-      // quality tiers: 4K → 1080 → 720 → 480; first tier yielding a playable direct wins
-      var tiers = archiveTiers(pa.arcs, isSeries).slice(0, 3);
-      for (var tryI = 0; tryI < tiers.length; tryI++) {
-        if (!tiers[tryI]) continue;
-        var lk = await withTimeout(archiveLink(tiers[tryI].url, wantE, isSeries), Math.min(7000, left()));
-        log("tier [" + tiers[tryI].text + "] → " + (lk ? Object.keys(lk).join("+") : "none"));
-        if (!lk) continue;
-        var direct = null, name = "";
-        if (lk.hub) { direct = await withTimeout(resolveHub(lk.hub), Math.min(8000, left())); name = direct && direct.name || ""; }
-        if (!direct && lk.pd) direct = { url: lk.pd.replace(/pixeldrain\.[a-z]+\/u\//i, "pixeldrain.dev/api/file/"), kind: "pd", name: name };
-        if (!direct && lk.gd) { direct = await withTimeout(resolveGdflix(lk.gd), Math.min(9000, left())); if (direct && direct.name) name = direct.name; }
-        log("direct: " + (direct ? direct.kind + " name=" + String(direct.name || "").slice(0, 40) : "NULL"));
-        if (!direct || !direct.url) continue;
-        if (!name && direct.name) name = direct.name;
+    var postList = posts.slice(0, 3);
+    // ALL posts x ALL quality tiers in parallel — harvest every archive link
+    var plan = await Promise.all(postList.map(function (post) {
+      return withTimeout(postArchives(post.slug), Math.min(7000, left())).then(function (pa) {
+        var arcs = archiveTiers(pa.arcs || [], isSeries);
+        return Promise.all(arcs.map(function (a) {
+          return withTimeout(archiveLink(a.url, wantE, isSeries), Math.min(8000, left())).catch(function () { return null; });
+        }));
+      }).catch(function () { return []; });
+    }));
+    // resolve every candidate mirror of every tier at once
+    var jobs = [];
+    plan.forEach(function (links) {
+      (links || []).forEach(function (lk) {
+        if (!lk) return;
+        if (lk.hub) jobs.push(withTimeout(resolveHub(lk.hub), Math.min(9000, left())).then(function (d) { return d ? [d] : []; }).catch(function () { return []; }));
+        if (lk.pd) jobs.push(Promise.resolve([{ url: lk.pd.replace(/pixeldrain\.[a-z]+\/u\//i, "pixeldrain.dev/api/file/"), kind: "pd", name: "" }]));
+        if (lk.gd) jobs.push(withTimeout(resolveGdflixAll(lk.gd), Math.min(10000, left())).catch(function () { return []; }));
+      });
+    });
+    var all = await Promise.all(jobs);
+    var settled = [];
+    for (var si = 0; si < all.length; si++) settled = settled.concat(all[si] || []);
+    log("harvest " + settled.length + " stream(s) from " + jobs.length + " job(s) t=" + (Date.now() - t0) + "ms");
+    if (!settled.length) { log("no playable link in " + posts.length + " post(s)"); return []; }
 
-      var res = resFromName(direct.url) || resFromName(name) || (tiers[0] && parseInt(String(tiers[0].text.match(/(2160|1080|720|480)/)) || 0, 10)) || 1080;
-      var lang = langFromName(name || direct.url) || (/hindi/i.test(posts[p].title) ? "Hindi Dub" : /english/i.test(posts[p].title) ? "English Dub" : /eng sub/i.test(posts[p].title) ? "Eng Sub" : "Original");
+    var epT = null;
+    if (isSeries && info.num) epT = await withTimeout(getEpisode(info.num, wantS, wantE).catch(function () { return null; }), 2000).catch(function () { return null; });
 
-      var epT = null;
-      if (isSeries && info.num) epT = await withTimeout(getEpisode(info.num, wantS, wantE).catch(function () { return null; }), 2000).catch(function () { return null; });
+    var kindRank = { pd: 0, "gdflix-pd": 0, r2: 0, "gdflix-mgt": 1, "gdflix-cloud": 2, gf: 3 };
+    settled.sort(function (a, b) {
+      var ra = resFromName(a.url) || resFromName(a.name) || 0;
+      var rb = resFromName(b.url) || resFromName(b.name) || 0;
+      if (rb !== ra) return rb - ra;
+      return (kindRank[a.kind] || 9) - (kindRank[b.kind] || 9);
+    });
+    var seenU = {}, cards = [];
+    for (var cI = 0; cI < settled.length && cards.length < 10; cI++) {
+      var d = settled[cI];
+      if (!d || !d.url || seenU[d.url]) continue;
+      seenU[d.url] = 1;
+      var nm = d.name || "";
+      var res = resFromName(d.url) || resFromName(nm) || 1080;
+      var lang = langFromName(nm || d.url) || (/hindi/i.test(posts[0].title) ? "Hindi Dub" : /english/i.test(posts[0].title) ? "English Dub" : /eng sub/i.test(posts[0].title) ? "Eng Sub" : "Original");
+      var host = /pd/i.test(d.kind) ? "PixelDrain" : /mgt/i.test(d.kind) ? "MGT" : /cloud/i.test(d.kind) ? "FastCloud" : /r2/i.test(d.kind) ? "Direct" : "Mirror";
       var lines = [];
       if (isSeries) {
         lines.push("\u29c9 " + String(info.title).slice(0, 56));
@@ -379,24 +404,22 @@ async function getStreamsInner(tmdbId, mediaType, seasonNum, episodeNum, extraTi
       }
       var titleStr = lines.join("\n");
       var resLbl = res >= 2000 ? "4K" : String(res);
-      var cards = [{
+      cards.push({
         name: "\u25eb " + resLbl + " \u25eb",
         title: titleStr,
-        description: lang,
+        description: lang + " \u00b7 " + host,
         quality: titleStr,
-        url: direct.url,
+        url: d.url,
         headers: {},
         provider: "katdrama",
         audio: 1,
-        subs: /sub/i.test(lang) || /esub/i.test(name),
+        subs: /sub/i.test(lang) || /esub/i.test(nm),
         type: isSeries ? "tv" : "movie",
-        size: lang
-      }];
-      log("returning " + cards.length + " card (" + direct.kind + ") t=" + (Date.now() - t0) + "ms");
-      cachePut(_linkCache, "cards|" + ck, cards); stSet("cards|" + ck, cards, LINK_TTL);
-      return cards;
-      }
+        size: lang + " \u00b7 " + host
+      });
     }
+    if (cards.length) { cachePut(_linkCache, "cards|" + ck, cards); stSet("cards|" + ck, cards, LINK_TTL); }
+    return cards;
     log("no playable link in " + posts.length + " post(s)");
     return [];
   } catch (eTop) {
