@@ -24,7 +24,7 @@ var APP_UA = "com.community.oneroom/50020042 (Linux; U; Android 13; en_US; Redmi
 var MIN_RES = 720;                 // sub-720p never shown (fast + clean)
 var MB_LANG = "bn";               // config-page audio language: "all" | hi | en | ta | te | bn
 var _h5Token = null, _h5TokenTs = 0;
-var _searchCache = {}, _streamCache = {}, _cardCache = {}, _tmdbCache = {};
+var _searchCache = {}, _streamCache = {}, _cardCache = {}, _tmdbCache = {}, _epCache = {};
 var SEARCH_TTL = 6 * 3600 * 1000, STREAM_TTL = 60 * 60 * 1000, CARD_TTL = 60 * 60 * 1000, TMDB_TTL = 24 * 3600 * 1000, TOKEN_TTL = 25 * 60 * 1000;
 var BUDGET_MS = 9500;
 var _settings = {};
@@ -209,12 +209,12 @@ async function mbToken() {
   if (_s) { _mbToken = _s; _mbTokenTs = Date.now(); return _s; }
   var q = { page: "1", tabId: "0", version: "" };
   var hosts = _mbHost ? [_mbHost].concat(MB_HOSTS) : MB_HOSTS;
-  for (var i = 0; i < hosts.length && i < 4; i++) {
+  for (var i = 0; i < hosts.length && i < 2; i++) {
     try {
       var host = hosts[i];
       var r = await withTimeout(fetch("https://" + host + "/wefeed-mobile-bff/tab-operating?page=" + encodeURIComponent(q.page) + "&tabId=" + encodeURIComponent(q.tabId) + "&version=", {
         headers: mbHeaders("GET", "/wefeed-mobile-bff/tab-operating", q, null, null)
-      }), 5000);
+      }), 4000);
       if (r.status !== 200) continue;
       var xu = "";
       try { xu = r.headers.get("x-user") || ""; } catch (eH) {}
@@ -234,18 +234,16 @@ async function mobileDubs(sid) {
     var tok = await mbToken();
     var path = "/wefeed-mobile-bff/subject-api/get";
     var q = { status: "0", subjectId: String(sid), update: "0" };
-    var hosts = _mbHost ? [_mbHost].concat(MB_HOSTS) : MB_HOSTS;
-    for (var i = 0; i < hosts.length && i < 2; i++) {
-      try {
-        var r = await withTimeout(fetch("https://" + hosts[i] + path + "?subjectId=" + encodeURIComponent(sid) + "&update=0&status=0", {
-          headers: mbHeaders("GET", path, q, null, tok)
-        }), 6000);
-        if (r.status !== 200) continue;
-        var j = null;
-        try { j = await r.json(); } catch (eP) {}
-        return (((j && j.data) || {}).dubs || []).filter(function (x) { return x && x.subjectId; });
-      } catch (eH) {}
-    }
+    var host = _mbHost || MB_HOSTS[0];
+    try {
+      var r = await withTimeout(fetch("https://" + host + path + "?subjectId=" + encodeURIComponent(sid) + "&update=0&status=0", {
+        headers: mbHeaders("GET", path, q, null, tok)
+      }), 5000);
+      if (r.status !== 200) return [];
+      var j = null;
+      try { j = await r.json(); } catch (eP) {}
+      return (((j && j.data) || {}).dubs || []).filter(function (x) { return x && x.subjectId; });
+    } catch (eH) {}
   } catch (eT) {}
   return [];
 }
@@ -254,14 +252,14 @@ async function mobileSearch(title, stype) {
   var bodyStr = JSON.stringify({ keyword: title, page: 1, perPage: 20, subjectType: stype, tabId: "All" });
   var path = "/wefeed-mobile-bff/subject-api/search/v2";
   var hosts = _mbHost ? [_mbHost].concat(MB_HOSTS) : MB_HOSTS;
-  for (var i = 0; i < hosts.length && i < 3; i++) {
+  for (var i = 0; i < hosts.length && i < 2; i++) {
     try {
       var host = hosts[i];
       var r = await withTimeout(fetch("https://" + host + path, {
         method: "POST",
         headers: mbHeaders("POST", path, null, bodyStr, tok),
         body: bodyStr
-      }), 6000);
+      }), 5000);
       if (r.status !== 200) continue;
       var j = null;
       try { j = await r.json(); } catch (eP) {}
@@ -310,6 +308,31 @@ async function getTMDB(tmdbId, mediaType) {
   var out = { title: title || null, year: rd ? parseInt(String(rd).split("-")[0], 10) : null, num: num };
   if (title) { cachePut(_tmdbCache, ck, out); stSet("tmdb:" + ck, out, TMDB_TTL); }
   return out;
+}
+
+// episode title from TMDB (the m3u8 providers put it on the card)
+async function getEpisode(num, s, e) {
+  if (!num || !/^[0-9]+$/.test(String(num))) return null;
+  var ck = num + "|" + s + "|" + e;
+  var hit = cacheGet(_epCache, ck, TMDB_TTL);
+  if (hit) return hit;
+  var _sE = stGet("ep:" + ck);
+  if (_sE) { cachePut(_epCache, ck, _sE); return _sE; }
+  function tryE(ki) {
+    return withTimeout(fetch(TMDB_BASE + "/tv/" + num + "/season/" + s + "/episode/" + e + "?api_key=" + TMDB_API_KEYS[ki]), 5000).then(function (r) {
+      if (!r.ok) throw new Error("http " + r.status);
+      return r.json();
+    }).then(function (d0) {
+      if (!d0 || !d0.name) throw new Error("no name");
+      return String(d0.name);
+    });
+  }
+  var name = null;
+  try {
+    name = TMDB_API_KEYS.length > 1 ? await Promise.any([tryE(0), tryE(1)]).catch(function () { return null; }) : await tryE(0).catch(function () { return null; });
+  } catch (eE) {}
+  if (name) { cachePut(_epCache, ck, name); stSet("ep:" + ck, name, TMDB_TTL); }
+  return name;
 }
 
 // ── .org web-front: JWT + search ──
@@ -568,9 +591,11 @@ async function getStreamsInner(tmdbId, mediaType, seasonNum, episodeNum, extraTi
       dubDone = true;
     }).catch(function () { dubDone = true; });
 
-    // wait until every fired job settled (or the budget ran out)
-    var deadline = Date.now() + Math.max(1200, left());
-    while ((pending > 0 || !dubDone) && Date.now() < deadline) {
+    // give the dub list a bounded window (never the whole budget) — late
+    // dub subjects still join the wave and the hard cap answers fast
+    await Promise.race([dubsP, new Promise(function (r) { setTimeout(r, Math.min(3000, Math.max(600, left()))); })]);
+    var deadline = Date.now() + Math.min(Math.max(1200, left()), 4000);
+    while (pending > 0 && Date.now() < deadline) {
       await new Promise(function (r) { setTimeout(r, 90); });
     }
     log("targets " + targets.length + " t=" + (Date.now() - t0) + "ms");
@@ -595,28 +620,28 @@ async function getStreamsInner(tmdbId, mediaType, seasonNum, episodeNum, extraTi
       var list = (hiF.length ? hiF : allF.filter(function (x) { return x.res >= MIN_RES; })).slice(0, 2);
       for (var w = 0; w < list.length; w++) rows.push({ t: tg, s: list[w] });
     }
-    var langCount = 0;
-    for (var lc = 0; lc < collected.length; lc++) if (collected[lc] && collected[lc].streams.length) langCount++;
     // config-page audio language preference — keep the picked language when present
     if (MB_LANG && MB_LANG !== "all") {
       var picked = rows.filter(function (x) { return (x.t.lang || "").toLowerCase() === MB_LANG; });
       if (picked.length) rows = picked;
     }
     rows.sort(function (a, b) { return b.s.res - a.s.res; });
+    var epT = null;
+    if (isSeries) epT = await getEpisode(info.num, wantS, wantE);
     for (var rI = 0; rI < rows.length && cards.length < 10; rI++) {
       var row = rows[rI];
       var base2 = row.s.url.split("?")[0];
       if (seenUrl[base2]) continue;
       seenUrl[base2] = true;
-      // card: name = the file's real resolution (4K/1080/720) — the
-      // m3u8 providers keep their always-1080 badge, MovieBox shows truth
+      // card: same TMDB-fed layout as the m3u8 providers; name badge = the
+      // file's real resolution (4K/1080/720); description = audio language
       var lang = row.t.lang || "Original";
-      if (langCount > 1) lang = lang + " · +" + (langCount - 1) + " audio";
       var resLbl = row.s.res >= 2000 ? "4K" : String(row.s.res || "HD");
       var lines = [];
       if (isSeries) {
         lines.push("\u29c9 " + String(info.title || "").slice(0, 56));
-        lines.push("\u2b21 S" + pad2(wantS || 1) + "E" + pad2(wantE || 1));
+        var epShow = epT && !/^(Episode|Ep)\s*\d+$/i.test(epT) ? " \u00b7 " + String(epT).slice(0, 34) : "";
+        lines.push("\u2b21 S" + pad2(wantS || 1) + "E" + pad2(wantE || 1) + epShow);
       } else {
         lines.push("\u29c9 " + String(info.title || "").slice(0, 56) + (info.year ? " (" + info.year + ")" : ""));
         lines.push("\u2b21 Movie");
